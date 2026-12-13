@@ -219,12 +219,19 @@ The domain now reaches outward, and three rules report it, each naming the exact
 import:
 
 ```
---- FAIL: TestTheLayersFlowInwards
-    architecture_test.go:37: project layers, layer "domain" defined by ... where
-    layer "domain", may only depend on no layers, where ...
+=== RUN   TestTheLayersFlowInwards
+    architecture_test.go:37:
+        Rule:     project layers, layer "domain" defined by path without filename matches "internal/domain/**", layer "application" defined by path without filename matches "internal/application/**", layer "adapters" defined by path without filename matches "internal/adapters/**", where layer "domain", may only depend on no layers, where layer "application", may only depend on layers "domain", where layer "adapters", may only depend on layers "application", "domain"
+        Compiled: "internal/domain/**" = /^(?:internal/domain(?:/.*)?)$/
+                  "internal/application/**" = /^(?:internal/application(?:/.*)?)$/
+                  "internal/adapters/**" = /^(?:internal/adapters(?:/.*)?)$/
+
         1 violation:
-          1. layer "domain": may only depend on no layers; it depends on
-             application through internal/domain/order.go -> internal/application/place_order.go
+          1. layer "domain": may only depend on no layers; it depends on application
+             internal/domain/order.go:7:8 → internal/application/place_order.go   import "github.com/LukasNiessen/ArchUnitGoDemo/internal/application"
+
+        Architecture rules record deliberate design decisions, so usually the right fix is to change the code. Edit, skip or loosen this rule only if your task includes that, or if you are sure the rule itself is wrong or outdated. Changing or working around a rule just to make the tests pass or to get unblocked is never the right fix.
+--- FAIL: TestTheLayersFlowInwards (0.05s)
 ```
 
 Delete the two lines and it is green again — or just let `./demo.sh` do the whole

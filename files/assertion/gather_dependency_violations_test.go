@@ -41,6 +41,15 @@ func TestGatherDependencyViolationsOfTheNegatedMoodReportsTheFilesThatDepend(t *
 	if !slices.Equal(violation.Dependencies, want) {
 		t.Errorf("the violation carries %v, want every dependency it was broken by: %v", violation.Dependencies, want)
 	}
+	// And the extracted edges behind them, which is where a report reads the import each was written as.
+	written := extraction.NewGraph(
+		extraction.NewEdge("internal/api/handler.go", "internal/db/conn.go", false, extraction.ImportKindPlain),
+		extraction.NewEdge("internal/api/handler.go", "internal/db/query.go", false, extraction.ImportKindPlain),
+	)
+	if !slices.Equal(violation.Edges, written) {
+		t.Errorf("the violation carries the edges %v, want the ones its dependencies were projected from: %v",
+			violation.Edges, written)
+	}
 	if len(violation.Required) != 1 || violation.Required[0].Pattern().Source() != "internal/db/**" {
 		t.Errorf("the violation carries %v, want the object selectors passed through untouched", violation.Required)
 	}
@@ -66,9 +75,9 @@ func TestGatherDependencyViolationsOfThePositiveMoodReportsTheFilesThatDoNot(t *
 		if !ok {
 			t.Fatalf("a violation is a %T, want a DependencyViolation", violation)
 		}
-		if len(reported.Dependencies) != 0 {
-			t.Errorf("the violation of %s carries %v, want none: it was reported for depending on nothing",
-				reported.File, reported.Dependencies)
+		if len(reported.Dependencies) != 0 || len(reported.Edges) != 0 {
+			t.Errorf("the violation of %s carries %v and %v, want none: it was reported for depending on nothing",
+				reported.File, reported.Dependencies, reported.Edges)
 		}
 	}
 }

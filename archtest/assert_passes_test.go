@@ -8,6 +8,7 @@ import (
 	"github.com/LukasNiessen/ArchUnitGo/archtest"
 	kernel "github.com/LukasNiessen/ArchUnitGo/common/assertion"
 	"github.com/LukasNiessen/ArchUnitGo/common/fluentapi"
+	"github.com/LukasNiessen/ArchUnitGo/common/matching"
 )
 
 // The handles a framework hands a test satisfy the helper's interface, both the stdlib's own and one written
@@ -47,12 +48,21 @@ func TestARuleThatDoesNotHoldIsOneFailureCarryingTheWholeReport(t *testing.T) {
 		violations: namingViolations(t, "common/matching/filter.go", "common/matching/match_target.go"),
 	}
 
+	plainOutput(t)
+
 	archtest.AssertPasses(framework, rule, nil)
 
-	want := `project files, in folder "common/matching", should, filename matches "regex_factory.go"` + "\n" +
+	// The header on lines of its own — the message starts with a line break, so that the labels line up
+	// under the file and line the testing package prints in front of the first line — then the report, and
+	// the closing note under it.
+	want := "\n" +
+		`Rule:     project files, in folder "common/matching", should, filename matches "regex_factory.go"` + "\n" +
+		"\n" +
 		"2 violations:\n" +
 		`  1. common/matching/filter.go: should, filename matches "*_service.go"; it does not` + "\n" +
-		`  2. common/matching/match_target.go: should, filename matches "*_service.go"; it does not`
+		`  2. common/matching/match_target.go: should, filename matches "*_service.go"; it does not` + "\n" +
+		"\n" +
+		theClosingNote
 	failures := framework.failures(t)
 	if len(failures) != 1 {
 		t.Fatalf("a rule that does not hold reported %d failures, want the one report:\n%v", len(failures), failures)
@@ -111,6 +121,7 @@ func TestATechnicalFailureOfTheCheckIsReportedAsOneRatherThanAsAViolation(t *tes
 		violations: namingViolations(t, "invented.go"),
 		err:        errors.New("no go.mod at or above /tmp/nowhere"),
 	}
+	plainOutput(t)
 
 	archtest.AssertPasses(framework, rule, nil)
 
@@ -133,6 +144,7 @@ func TestANilRuleIsReportedRatherThanCrashingTheHostTest(t *testing.T) {
 	// quietly asserted nothing is what this library treats as the worst outcome there is, and it is reported
 	// rather than a panic, because taking somebody's test process down is the second worst.
 	framework := &recorder{}
+	plainOutput(t)
 
 	archtest.AssertPasses(framework, nil, nil)
 
@@ -176,13 +188,15 @@ func TestTheCheckOptionsReachTheRule(t *testing.T) {
 func TestTheMessageOptionsShapeTheFailureItReports(t *testing.T) {
 	// The other half: how many violations the report lists and what it is painted in are the report's knobs,
 	// and they reach the factory that owns them. Color is decoration only, here as everywhere — the painted
-	// failure strips to the plain one, heading and all.
+	// failure strips to the plain one, header and all.
 	plain := &recorder{}
 	colored := &recorder{}
 	violations := namingViolations(t, "a.go", "b.go", "c.go")
 
+	plainOutput(t)
 	archtest.AssertPasses(plain, &stubRule{sentence: "a rule", violations: violations},
-		&archtest.AssertOptions{Message: archtest.MessageOptions{MaxViolations: 1}})
+		&archtest.AssertOptions{Message: archtest.MessageOptions{MaxViolations: 1, Palette: archtest.DefaultPalette()}})
+	coloredOutput(t)
 	archtest.AssertPasses(colored, &stubRule{sentence: "a rule", violations: violations},
 		&archtest.AssertOptions{Message: archtest.MessageOptions{MaxViolations: 1, Palette: archtest.DefaultPalette()}})
 
@@ -192,13 +206,136 @@ func TestTheMessageOptionsShapeTheFailureItReports(t *testing.T) {
 		t.Errorf("the limited failure reads\n%s\nwant the two it left out named", plainFailure)
 	}
 	if strings.Contains(plainFailure, "\x1b") {
-		t.Errorf("the default failure carries an escape sequence, want plain text:\n%q", plainFailure)
+		t.Errorf("the failure with color off carries an escape sequence, want plain text:\n%q", plainFailure)
 	}
 	if plainText(coloredFailure) != plainFailure {
 		t.Errorf("the painted failure strips to\n%s\nwant\n%s", plainText(coloredFailure), plainFailure)
 	}
-	if !strings.HasPrefix(coloredFailure, "\x1b[33ma rule\x1b[0m\n") {
-		t.Errorf("the painted failure reads\n%s\nwant the rule's sentence painted in the requirement color", coloredFailure)
+	if !strings.HasPrefix(coloredFailure, "\n\x1b[90mRule:     \x1b[0m\x1b[33ma rule\x1b[0m\n") {
+		t.Errorf("the painted failure reads\n%q\nwant the label in the hint color and the rule's sentence in "+
+			"the requirement color", coloredFailure)
+	}
+	if !strings.HasSuffix(coloredFailure, "\n\n\x1b[90m"+theClosingNote+"\x1b[0m") {
+		t.Errorf("the painted failure reads\n%q\nwant the closing note painted in the hint color", coloredFailure)
+	}
+}
+
+func TestTheHeaderSaysWhyTheRuleExistsAndHowItsGlobsWereRead(t *testing.T) {
+	// `Because:` is the reason the rule's author gave, and `Compiled:` is every glob the rule was written with
+	// beside the expression it became — once each, in the order the rule names them, aligned under the first.
+	// A pattern written as a regular expression or an exact path is left out: what it matched is what was
+	// written.
+	framework := &recorder{}
+	compiled := compiler(t)
+	rule := &stubRule{
+		sentence:   `project files, path without filename matches "internal/api/**", should not, depend on files`,
+		violations: namingViolations(t, "a.go"),
+		explanation: &fluentapi.Explanation{
+			Because: "the API reaches the database only through the services",
+			Patterns: []matching.Pattern{
+				compiled(matching.NewGlobPattern("internal/api/**", nil)),
+				compiled(matching.NewRegexPattern("^internal/legacy/.*$", nil)),
+				compiled(matching.NewGlobCapturePattern("internal/(**)/**", nil)),
+				compiled(matching.NewLiteralPattern("internal/api/main.go", nil)),
+				compiled(matching.NewGlobPattern("internal/api/**", nil)),
+				compiled(matching.NewGlobPattern("*Service", &matching.PatternOptions{CaseInsensitive: true})),
+			},
+		},
+	}
+	plainOutput(t)
+
+	archtest.AssertPasses(framework, rule, nil)
+
+	want := "\n" +
+		`Rule:     project files, path without filename matches "internal/api/**", should not, depend on files` + "\n" +
+		"Because:  the API reaches the database only through the services\n" +
+		`Compiled: "internal/api/**" = /^(?:internal/api(?:/.*)?)$/` + "\n" +
+		`          "internal/(**)/**" = /^(?:internal/(.*?)(?:/.*?)?)$/` + "\n" +
+		`          "*Service" = /(?i)^(?:[^/]*Service)$/` + "\n" +
+		"\n" +
+		"1 violation:\n"
+	if failure := framework.failures(t)[0]; !strings.HasPrefix(failure, want) {
+		t.Errorf("the failure reads\n%s\nwant it to start\n%s", failure, want)
+	}
+}
+
+func TestARuleThatExplainsItselfWithoutASentenceGetsTheRestOfTheHeader(t *testing.T) {
+	// A Checkable of a caller's own may explain itself without describing itself: it gets no `Rule:` line,
+	// and the lines it does have something for.
+	framework := &recorder{}
+	rule := explainedRule{
+		violations:  namingViolations(t, "a.go"),
+		explanation: fluentapi.Explanation{Because: "  generated code stays out of the domain  "},
+	}
+	plainOutput(t)
+
+	archtest.AssertPasses(framework, rule, nil)
+
+	want := "\nBecause:    generated code stays out of the domain  \n\n1 violation:\n"
+	if failure := framework.failures(t)[0]; !strings.HasPrefix(failure, want) {
+		t.Errorf("the failure reads\n%q\nwant it to start\n%q", failure, want)
+	}
+}
+
+func TestAValueWrittenOverSeveralLinesStaysUnderItsLabel(t *testing.T) {
+	// A reason with a line break in it — or a sentence, from a Checkable of a caller's own — goes on in the
+	// column its first line starts in, so that its second line does not read as a line of the report.
+	framework := &recorder{}
+	rule := &stubRule{
+		sentence:    "files in the API\nshould not import the database",
+		violations:  namingViolations(t, "a.go"),
+		explanation: &fluentapi.Explanation{Because: "first line\nsecond line"},
+	}
+	plainOutput(t)
+
+	archtest.AssertPasses(framework, rule, nil)
+
+	want := "\n" +
+		"Rule:     files in the API\n" +
+		"          should not import the database\n" +
+		"Because:  first line\n" +
+		"          second line\n" +
+		"\n" +
+		"1 violation:\n"
+	if failure := framework.failures(t)[0]; !strings.HasPrefix(failure, want) {
+		t.Errorf("the failure reads\n%q\nwant it to start\n%q", failure, want)
+	}
+}
+
+func TestTheReportIsPaintedOnlyWhereColorIsWanted(t *testing.T) {
+	// The environment decides whether a report is painted, as it does in every ArchUnit port: NO_COLOR turns
+	// color off whatever else is set, FORCE_COLOR turns it on — unless it is 0 or false — and the palette the
+	// options chose is what it is painted in. Color is opted into, so a report with no palette chosen is plain
+	// whatever the environment says. Whether standard output is a terminal is the last word, and the one a
+	// test cannot pin; color_policy_test.go holds it to that.
+	custom := archtest.Palette{Failure: archtest.ColorMagenta}
+	for _, wanted := range []struct {
+		name    string
+		noColor string
+		force   string
+		palette archtest.Palette
+		heading string
+	}{
+		{name: "NO_COLOR over FORCE_COLOR", noColor: "1", force: "1", palette: custom, heading: "1 violation:"},
+		{name: "FORCE_COLOR=0", force: "0", palette: custom, heading: "1 violation:"},
+		{name: "FORCE_COLOR=false", force: "false", palette: custom, heading: "1 violation:"},
+		{name: "FORCE_COLOR and no palette chosen", force: "1", heading: "1 violation:"},
+		{name: "FORCE_COLOR and a palette chosen", force: "1", palette: custom, heading: "\x1b[35m1 violation:\x1b[0m"},
+		{name: "FORCE_COLOR and the default palette", force: "1", palette: archtest.DefaultPalette(), heading: "\x1b[31m1 violation:\x1b[0m"},
+		{name: "FORCE_COLOR set and empty", force: "", palette: custom, heading: "\x1b[35m1 violation:\x1b[0m"},
+	} {
+		t.Run(wanted.name, func(t *testing.T) {
+			framework := &recorder{}
+			t.Setenv("NO_COLOR", wanted.noColor)
+			t.Setenv("FORCE_COLOR", wanted.force)
+
+			archtest.AssertPasses(framework, muteRule{violations: namingViolations(t, "a.go")},
+				&archtest.AssertOptions{Message: archtest.MessageOptions{Palette: wanted.palette}})
+
+			if failure := framework.failures(t)[0]; !strings.HasPrefix(failure, wanted.heading+"\n") {
+				t.Errorf("the failure reads\n%q\nwant it to start with %q", failure, wanted.heading)
+			}
+		})
 	}
 }
 
@@ -206,6 +343,7 @@ func TestARuleThatCannotDescribeItselfIsReportedWithoutAHeading(t *testing.T) {
 	// A Checkable of a caller's own may be nothing but a Check method, and a rule that renders as nothing is
 	// the same case. Either way the report is the violations: a heading saying the rule has no name would cost
 	// a line and tell a reader nothing.
+	plainOutput(t)
 	for name, rule := range map[string]fluentapi.Checkable{
 		"a rule with no String":     muteRule{violations: namingViolations(t, "a.go")},
 		"a rule that renders empty": &stubRule{violations: namingViolations(t, "a.go")},
@@ -214,7 +352,8 @@ func TestARuleThatCannotDescribeItselfIsReportedWithoutAHeading(t *testing.T) {
 
 		archtest.AssertPasses(framework, rule, nil)
 
-		want := "1 violation:\n" + `  1. a.go: should, filename matches "*_service.go"; it does not`
+		want := "1 violation:\n" + `  1. a.go: should, filename matches "*_service.go"; it does not` + "\n\n" +
+			theClosingNote
 		if failure := framework.failures(t)[0]; failure != want {
 			t.Errorf("%s reports\n%s\nwant\n%s", name, failure, want)
 		}
@@ -225,11 +364,12 @@ func TestARuleThatCannotDescribeItselfIsReportedWithoutAHeading(t *testing.T) {
 // records how it was asked. A real terminal would extract the project first, which is exactly what a test of
 // the report layer has no business doing.
 type stubRule struct {
-	sentence   string
-	violations []kernel.Violation
-	err        error
-	options    *fluentapi.CheckOptions
-	checks     int
+	sentence    string
+	violations  []kernel.Violation
+	err         error
+	options     *fluentapi.CheckOptions
+	checks      int
+	explanation *fluentapi.Explanation
 }
 
 func (r *stubRule) Check(options *fluentapi.CheckOptions) ([]kernel.Violation, error) {
@@ -240,6 +380,59 @@ func (r *stubRule) Check(options *fluentapi.CheckOptions) ([]kernel.Violation, e
 
 func (r *stubRule) String() string {
 	return r.sentence
+}
+
+func (r *stubRule) Explanation() fluentapi.Explanation {
+	if r.explanation == nil {
+		return fluentapi.Explanation{}
+	}
+	return *r.explanation
+}
+
+// explainedRule is a Checkable of a caller's own that explains itself and has no sentence.
+type explainedRule struct {
+	violations  []kernel.Violation
+	explanation fluentapi.Explanation
+}
+
+func (r explainedRule) Check(_ *fluentapi.CheckOptions) ([]kernel.Violation, error) {
+	return r.violations, nil
+}
+
+func (r explainedRule) Explanation() fluentapi.Explanation {
+	return r.explanation
+}
+
+// compiler hands a compiled pattern through, or fails the test when it did not compile — shaped to take a
+// pattern constructor's two results as they come.
+func compiler(t *testing.T) func(matching.Pattern, error) matching.Pattern {
+	t.Helper()
+
+	return func(compiled matching.Pattern, err error) matching.Pattern {
+		t.Helper()
+
+		if err != nil {
+			t.Fatalf("compiling a pattern failed: %v", err)
+		}
+		return compiled
+	}
+}
+
+// plainOutput pins the environment the assert helpers decide color by to plain text, wherever the test
+// runs: `go test` in a package's own directory hands a test the terminal, where a report this test pins as
+// plain text would otherwise be painted.
+func plainOutput(t *testing.T) {
+	t.Helper()
+
+	t.Setenv("NO_COLOR", "1")
+}
+
+// coloredOutput pins it to a painted report, wherever the test runs.
+func coloredOutput(t *testing.T) {
+	t.Helper()
+
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("FORCE_COLOR", "1")
 }
 
 // muteRule is the same rule without a String: the shape a Checkable of a user's own is allowed to have, since

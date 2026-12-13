@@ -23,7 +23,33 @@ type EmptyTestViolation struct {
 	// user chained them. They are the data a reader needs in order to see which pattern was wrong,
 	// and each one already knows the part of an identifier it looks at.
 	Selectors []matching.Filter
+	// Role is which side of the rule the empty selection is on: what the rule checks, or the
+	// dependencies it targets. A report says which, because a reader fixing a relational rule has to
+	// know which of its two patterns to go and look at.
+	Role SelectionRole
+	// Group is the named group the selection was narrowed to — `layer "ui"`, `slice "api"` — or empty
+	// for a selection that is not one group among several. It is what tells a reader that the selectors
+	// matched files and none of them landed in this one group.
+	Group string
+	// Noun is what the selection is made of, as one of them is called — `class` — or empty for what nearly
+	// every selection is made of, which a report then reads off the selectors. It is set where the selectors
+	// cannot say: a scope that selected files, and a metric that found no class in them to measure.
+	Noun string
 }
+
+// SelectionRole is which side of a rule a selection is on. It is a closed set of two, because a rule is a
+// sentence with a subject and, when it is relational, an object.
+type SelectionRole uint8
+
+// The two sides of a rule a selection can be on.
+const (
+	// RoleSubject is the selection a rule checks — the files of `project files, in folder "ui/**"` — and
+	// the zero value, because every rule has one.
+	RoleSubject SelectionRole = iota
+	// RoleObject is the selection a relational rule checks its subject against — the files of `depend on
+	// files, in folder "db/**"`, the target slice of `contain dependency "api" -> "db"`.
+	RoleObject
+)
 
 // NewEmptyTestViolation records that selectors, taken together, selected no subject at all.
 //
@@ -73,6 +99,14 @@ type EmptyTestOptions struct {
 	// Selectors are the filters the rule's scope was built from, and go straight onto the
 	// violation.
 	Selectors []matching.Filter
+	// Role is which side of the rule the selection is on, and goes straight onto the violation.
+	Role SelectionRole
+	// Group is the named group the selection was narrowed to, if any, and goes straight onto the
+	// violation.
+	Group string
+	// Noun is what the selection is made of, when the selectors cannot say, and goes straight onto the
+	// violation.
+	Noun string
 	// AllowEmptyTests switches the guard off, making an empty selection a pass. It comes straight
 	// from the user's check options and is false by default, because a rule that selected nothing
 	// is far more often a typo than an intention.
@@ -95,5 +129,7 @@ func GatherEmptyTestViolations(matched int, options *EmptyTestOptions) []Violati
 	if options.AllowEmptyTests {
 		return nil
 	}
-	return []Violation{NewEmptyTestViolation(options.Subject, options.Selectors...)}
+	violation := NewEmptyTestViolation(options.Subject, options.Selectors...)
+	violation.Role, violation.Group, violation.Noun = options.Role, options.Group, options.Noun
+	return []Violation{violation}
 }

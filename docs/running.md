@@ -18,14 +18,43 @@ func TestTheApiDoesNotTouchTheDatabase(t *testing.T) {
 		InFolder("internal/api/**").
 		ShouldNot().
 		DependOnFiles().
-		InFolder("internal/db/**")
+		InFolder("internal/db/**").
+		Because("the API reaches the database only through the services, which check permissions")
 
 	archunit.AssertPasses(t, rule, nil)
 }
 ```
 
-A rule that holds reports nothing. One that does not is a single `t.Error` carrying the rule as it was written
-and then the violations, numbered from one.
+A rule that holds reports nothing. One that does not is a single `t.Error`: a header, the violations numbered
+from one, and a closing note.
+
+```
+Rule:     project files, path without filename matches "internal/api/**", should not, depend on files, path without filename matches "internal/db/**"
+Because:  the API reaches the database only through the services, which check permissions
+Compiled: "internal/api/**" = /^(?:internal/api(?:/.*)?)$/
+          "internal/db/**" = /^(?:internal/db(?:/.*)?)$/
+
+1 violation:
+  1. internal/api/handler.go:7:2 → internal/db/conn.go, internal/db/query.go   import "example.com/shop/internal/db"
+
+Architecture rules record deliberate design decisions, so usually the right fix is to change the code. Edit, skip or loosen this rule only if your task includes that, or if you are sure the rule itself is wrong or outdated. Changing or working around a rule just to make the tests pass or to get unblocked is never the right fix.
+```
+
+`Rule:` is the rule's own sentence — its `String` — and `Because:` and `Compiled:` come from its
+`Explanation`: the reason `Because` recorded, and each glob beside the regular expression it was compiled
+into. A rule of your own that has neither method gets no header, and its report starts at the count. The
+message starts on a line of its own, so the labels line up under the file and line `go test` prints in front
+of it.
+
+Each violation is one numbered entry, its later lines indented under its first. A dependency is shown as the
+imports that made it, one line per import: where it is written, every file it reached, and the import as it
+reads in the source, alias included. A rule about layers or slices says the pair first —
+`layer "ui": may not depend on layers "db"; it depends on db` — with the imports under it, and a cycle is the
+imports that close it, one per step. A metrics or naming violation names the file or the type, which is where
+the fix goes.
+
+The closing note is printed once per failure, after the list, and only when something other than an empty
+selection broke the rule — an empty test is fixed in the rule's pattern, not in the code.
 
 `AssertPasses` needs `Error` and nothing else, which is what `TestingT` says: `*testing.T` satisfies it, and so
 does any other framework's handle. There is no registration and no configuration anywhere in this library.
@@ -48,7 +77,9 @@ func TestTheArchitectureHolds(t *testing.T) {
 Each rule is asserted in its own subtest named after the sentence you wrote, so a rule that does not hold fails
 that subtest and the rules around it are asserted all the same. The subtests run in the sorted order of their
 names, which makes the output the same on every run and lets `go test -run` select one of them. A suite with no
-rules in it is a failure rather than a pass, for the same reason a rule that selected no file is.
+rules in it is a failure rather than a pass, for the same reason a rule that selected no file is. The closing
+note is printed once for the whole suite, by its own test after the last subtest, rather than under every rule
+that broke.
 
 `AssertAllPass` takes `TestingRunner` — `Error`, `Helper` and `Run` — so only `*testing.T` satisfies it. A
 framework whose handle has no subtests still has `AssertPasses`.
@@ -67,8 +98,10 @@ if result := archunit.NewResultFactory(nil).Result(violations); !result.Passed {
 }
 ```
 
-`Result` is the whole of what an adapter reads: `Passed`, and the `Message` to print. It never ends in a
-newline, because the caller's own `t.Error`, log line or diff decides how the last line ends.
+`Result` is the whole of what an adapter reads: `Passed`, and the `Message` to print. The message is the count,
+the violations and the closing note; the header is the assert helpers' own, because a factory is handed
+violations and not the rule they broke. It never ends in a newline, because the caller's own `t.Error`, log
+line or diff decides how the last line ends.
 `archunit.NewViolationFactory` phrases one violation at a time, for a report of your own shape.
 
 **A failing rule is not an error.** `Check` returns `([]Violation, error)`: the violations are the rule's
@@ -126,10 +159,15 @@ archunit.AssertPasses(t, rule, &archunit.AssertOptions{
 `MessageOptions` is the report's own two knobs. `Palette` is which color each part of a message is painted in,
 and the zero palette paints nothing — plain text is the default because an escape sequence in a CI log is
 noise, and the caller who wants color is the one who knows whether a terminal is there.
-`archunit.DefaultPalette` is the palette to ask for; `Color` is a closed set — `archunit.ColorRed`,
-`archunit.ColorGreen`, `archunit.ColorYellow`, `archunit.ColorBlue`, `archunit.ColorMagenta`,
-`archunit.ColorCyan`, `archunit.ColorGray` and `archunit.ColorNone` — so nothing but the library ever writes an
-escape sequence. `MaxViolations` is how many violations a report lists before it says how many it left out, and
+`archunit.DefaultPalette` is the palette to ask for. The assert helpers use a palette that was asked for only
+where color is wanted, so a CI log, an IDE's test pane or a coding agent reading `go test ./...` still gets
+plain text: `NO_COLOR`, set and not empty, turns color off; `FORCE_COLOR` turns it on, unless it is `0` or
+`false`, which turn it off; otherwise a failure is colored only when standard output is a terminal. The
+factories never look at the terminal: a report built with `archunit.NewResultFactory` is painted in exactly
+the palette it was given. `Color` is a closed set —
+`archunit.ColorRed`, `archunit.ColorGreen`, `archunit.ColorYellow`, `archunit.ColorBlue`,
+`archunit.ColorMagenta`, `archunit.ColorCyan`, `archunit.ColorGray` and `archunit.ColorNone` — so nothing but
+the library ever writes an escape sequence. `MaxViolations` is how many violations a report lists before it says how many it left out, and
 the cut is never silent: a truncated list that looks complete is worse than a long one.
 
 ## The cache
@@ -188,6 +226,21 @@ its two shapes that terminal has room for:
 judge nothing, so whether an empty selection is a failure is not a question they can ask. `Measure` hands back
 the numbers themselves, and no subject is no numbers; a scope terminal hands back what a selector resolved to,
 which is the answer a reader wants most in the case where it resolved to nothing.
+
+The violation explains itself, because the fix is nearly always the pattern rather than the code:
+
+```
+1 violation:
+  1. Empty test: no file matches "internal/apii/**" (the files this rule checks), so it checks nothing.
+     This check is deliberate: a rule that selects no files always passes and protects nothing.
+     Usually the pattern has a typo, or the files were moved or renamed.
+     If the selection is meant to be empty, or you have another clear reason, you can turn this check off with archunit.CheckOptions{AllowEmptyTests: true}.
+```
+
+An empty selection on the other side of a rule — the files a dependency rule names as its object — says
+`(the dependencies this rule targets)` instead; a layer or a slice that holds nothing is named; and a metrics
+rule says what it found none of, files, classes or packages. A failure made only of empty tests ends without
+the closing note.
 
 To see what a selector actually resolves to, ask the scope stage rather than the rule:
 

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	kernel "github.com/LukasNiessen/ArchUnitGo/common/assertion"
+	"github.com/LukasNiessen/ArchUnitGo/common/extraction"
 	"github.com/LukasNiessen/ArchUnitGo/common/matching"
 )
 
@@ -50,6 +51,11 @@ type DependencyViolation struct {
 	// demands and what `should not` forbids, so without the mood a report could not tell one failure from
 	// the other.
 	Mood kernel.Mood
+	// Edges are the dependencies themselves, as the graph holds them: one edge per file depended on, each
+	// carrying the line, the column and the spelling of the import that produced it. They are what a
+	// report points a reader at, one line per import to change. GatherDependencyViolations fills them in;
+	// a violation built by hand may leave them empty, and a report then names the files alone.
+	Edges extraction.Graph
 }
 
 // NewDependencyViolation records that this file, judged in this mood, disagrees with a rule about the files

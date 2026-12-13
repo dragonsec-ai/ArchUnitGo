@@ -127,6 +127,11 @@ func fixtureSourceGraph() Graph {
 }
 
 // extractGraph runs the whole EXTRACT stage over a project and fails the test if it could not.
+//
+// The graph comes back without the position each import was written at, because the tests that use it are
+// about resolution — which edges exist, between which nodes, of which flavors — and a fixture whose line
+// numbers every one of them had to restate would be a fixture nobody could edit.
+// TestExtractGraphPointsEveryEdgeAtTheImportThatWroteIt is where the positions are pinned.
 func extractGraph(t *testing.T, root string, options *SourceOptions) Graph {
 	t.Helper()
 
@@ -134,7 +139,12 @@ func extractGraph(t *testing.T, root string, options *SourceOptions) Graph {
 	if err != nil {
 		t.Fatalf("ExtractGraph failed: %v", err)
 	}
-	return graph
+	unpositioned := make(Graph, 0, len(graph))
+	for _, edge := range graph {
+		edge.Line, edge.Column, edge.Specifier = 0, 0, ""
+		unpositioned = append(unpositioned, edge)
+	}
+	return unpositioned
 }
 
 func TestExtractGraphResolvesEveryImportToItsTargets(t *testing.T) {
@@ -521,6 +531,56 @@ func Name() string { return strings.ToUpper("tagged") }
 	)
 	if !slices.Equal(tagged, want) {
 		t.Errorf("graph =\n%s\n\nwant\n%s", tagged, want)
+	}
+}
+
+func TestExtractGraphPointsEveryEdgeAtTheImportThatWroteIt(t *testing.T) {
+	root := writeSourceProject(t, map[string]string{
+		"main.go": `package main
+
+import (
+	"strings"
+	quoted "strings"
+
+	"example.com/fixture/internal/db"
+)
+
+import stored "example.com/fixture/internal/db"
+
+func main() { _ = strings.TrimSpace(quoted.ToUpper(db.Query() + stored.Statement)) }
+`,
+		"internal/db/conn.go":  "package db\n\nfunc Query() string { return \"row\" }\n",
+		"internal/db/query.go": "package db\n\nconst Statement = \"select 1\"\n",
+	})
+
+	graph, err := ExtractGraph(root, nil)
+	if err != nil {
+		t.Fatalf("ExtractGraph failed: %v", err)
+	}
+
+	// One import of a package is an edge to each of its files, all at the one declaration; two imports of
+	// one package merge into the edge written first, whichever order they were resolved in.
+	internal := `import "example.com/fixture/internal/db"`
+	wanted := []Edge{
+		{Source: "main.go", Target: "strings", External: true, Line: 4, Column: 2, Specifier: `import "strings"`},
+		{Source: "main.go", Target: "internal/db/conn.go", Line: 7, Column: 2, Specifier: internal},
+		{Source: "main.go", Target: "internal/db/query.go", Line: 7, Column: 2, Specifier: internal},
+	}
+	for _, want := range wanted {
+		found, ok := graph.Find(want.Source, want.Target)
+		if !ok {
+			t.Errorf("graph has no edge %s -> %s", want.Source, want.Target)
+			continue
+		}
+		found.ImportKinds = 0
+		if found != want {
+			t.Errorf("edge = %+v, want %+v", found, want)
+		}
+	}
+	for _, self := range graph.SelfEdges() {
+		if self.Line != 0 || self.Column != 0 || self.Specifier != "" {
+			t.Errorf("self-edge %+v, want no position: no import wrote it", self)
+		}
 	}
 }
 

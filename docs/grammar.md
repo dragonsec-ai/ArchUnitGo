@@ -31,6 +31,7 @@ same ones. The vocabulary is deliberately small and it has no synonyms: one comp
 | **Predicate** | exactly 1 | `HaveNoCycles`, `HaveName`, `BeInFolder`, `BeInPath`, `AdhereTo`, `DependOnFiles`, `DependOnExternalModules`, `ContainDependency`, `AdhereToDiagram`, `MayOnlyDependOnLayers`, `MayNotDependOnLayers` |
 | **Object** | 1..n, chainable | `InFolder` after `DependOnFiles`, `Matching` after `DependOnExternalModules` |
 | **Modifier** | 0..n, order-independent | `IgnoringOrphanSlices`, `FocusOn`, `CollapseToFolderDepth`, `Titled`, `WithCheckOptions` |
+| **Reason** | 0..1, on the rule | `Because` |
 | **Terminal** | exactly 1 | `Check`, `Measure`, `Snapshot`, `ToDot`, `ExportAsHTML` |
 
 Each family fills the stages in with its own vocabulary, and its own page says which:
@@ -114,6 +115,27 @@ and its siblings for it as a string, `ExportAsHTML` and its siblings for it as a
 terminal of its own too — `SelectFiles`, `SelectLayerFiles`, `SelectSliceFiles` — which answers *what does
 this selector actually match?* without judging anything.
 
+## Saying why a rule exists
+
+`Because` records the reason a rule was written, and every rule of every family takes one: it is on the
+value each predicate hands back, and on `ProjectLayers` before the first clause, since a reason belongs to a
+whole layer policy.
+
+```go
+rule := archunit.ProjectFiles(nil).
+	InFolder("internal/api/**").
+	ShouldNot().
+	DependOnFiles().
+	InFolder("internal/db/**").
+	Because("the API reaches the database only through the services, which check permissions")
+```
+
+A failure prints the reason as `Because:` in the header above its violations, under the rule's sentence, so
+whoever reads it — a person, or a coding agent that ran the suite in the middle of a task — has the design
+decision in front of them before the list of files. The reason is trimmed, it survives every verb chained
+after it, and a later `Because` replaces it. A blank one is rejected the way an unreadable pattern is: the
+chain carries the mistake, and `Check` returns it as a user error wrapping `fluentapi.ErrBlankReason`.
+
 ## Builders are values
 
 Every stage is immutable and returns a new instance, so a scope is worth typing once and a half-built rule
@@ -133,24 +155,31 @@ field, returned from a helper or put in a map of the suite's rules — see [runn
 
 ## Asking a chain what it says
 
-Three methods let a chain describe itself, and this page is where they are documented once, which is why the
-family pages do not repeat them. Each is on the stages that have something to answer with:
+Four methods let a chain describe itself, and this page is where they are documented once, which is why the
+family pages do not repeat them — nor `Because`, above. Each is on the stages that have something to answer
+with:
 
 | Method | On | Hands back |
 |---|---|---|
 | `String` | every stage but `LayerPolicyBuilder` | the sentence the chain has become so far |
 | `Mood` | the mood stage of the two families that have one, files and slices | `archunit.Should` or `archunit.ShouldNot` |
 | `Selectors` | the scope stage of the two families whose scope compiles filters, files and metrics | the compiled patterns the scope selects with |
+| `Explanation` | every rule `Check` can be called on | the reason `Because` recorded, and every pattern the rule was written with |
 
 `String` is what a failure message quotes the rule as, and it includes the first thing the chain rejected —
 so a pattern that will not compile says so when the chain is printed as well as when it is checked.
 `LayerPolicyBuilder` is the one stage without it, the clause caught between `WhereLayer` and its predicate:
 it has named a layer and not yet said anything about it, so it has no sentence of its own.
 
-The other two are on the stages that exist to answer them. Only the files and slices families have a mood
-stage — the layers and metrics families spell the mood inside the predicate and the graph family has none —
-and of the scope stages only the files and metrics ones hand their compiled filters back, so a layers,
+`Mood` and `Selectors` are on the stages that exist to answer them. Only the files and slices families have
+a mood stage — the layers and metrics families spell the mood inside the predicate and the graph family has
+none — and of the scope stages only the files and metrics ones hand their compiled filters back, so a layers,
 slices or graph chain has no `Selectors`.
+
+`Explanation` is what the header of a failure is printed from: `Because:` is its reason, and `Compiled:` is
+every pattern in it that was written as a glob, beside the regular expression it was compiled into. A rule
+of a caller's own can have the method too, and its failure then gets those lines; `fluentapi.Explained` is
+the interface that asks for it.
 
 ## Adding a verb
 

@@ -245,6 +245,25 @@ func (c SlicesDiagramCondition) String() string {
 	return c.rule.render(c.stages()...)
 }
 
+// Because records why the rule exists, and hands back the rule with the reason on it for the line a
+// failure prints under the rule's sentence:
+//
+//	Because("the diagram in the design document is the architecture we agreed on")
+//
+// The reason is trimmed and survives every verb chained after it, and a later Because replaces it. A
+// blank reason is rejected: Check returns the UserError wrapping common/fluentapi.ErrBlankReason.
+func (c SlicesDiagramCondition) Because(reason string) SlicesDiagramCondition {
+	explained := c
+	explained.rule = c.rule.because(reason)
+	return explained
+}
+
+// Explanation is the rule's reason and the pattern its slicing was written with, for the header of its
+// failure.
+func (c SlicesDiagramCondition) Explanation() kernel.Explanation {
+	return c.rule.explanation()
+}
+
 // stages are the parts of the sentence this predicate adds, ready for slicesRule.render: the predicate, then
 // the modifiers.
 //

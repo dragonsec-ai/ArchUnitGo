@@ -22,7 +22,8 @@ type AssertOptions struct {
 	Check fluentapi.CheckOptions
 	// Message is how a rule that does not hold is reported: the palette the report is painted in, and how
 	// many violations it lists. The zero value is plain text and every violation, which is the right default
-	// for output that is read from a CI log as often as from a terminal.
+	// for output that is read from a CI log as often as from a terminal. A palette given here is used only
+	// where color is wanted: on a terminal or with FORCE_COLOR, and never with NO_COLOR.
 	Message MessageOptions
 }
 

@@ -92,6 +92,25 @@ func (c FilesNamingCondition) String() string {
 	return c.rule.render(c.verb + ` "` + c.pattern + `"`)
 }
 
+// Because records why the rule exists, and hands back the rule with the reason on it for the line a
+// failure prints under the rule's sentence:
+//
+//	Because("handlers are found by their name")
+//
+// The reason is trimmed and survives every verb chained after it, and a later Because replaces it. A
+// blank reason is rejected: Check returns the UserError wrapping common/fluentapi.ErrBlankReason.
+func (c FilesNamingCondition) Because(reason string) FilesNamingCondition {
+	explained := c
+	explained.rule = c.rule.because(reason)
+	return explained
+}
+
+// Explanation is the rule's reason and the patterns it was written with: its scope's, then the one a
+// file's name or place is held to, for the header of its failure.
+func (c FilesNamingCondition) Explanation() kernel.Explanation {
+	return c.rule.explanation(c.required)
+}
+
 // requiring is every one of the three naming predicates: compile the pattern the user typed with the
 // scope's own factory, and hand back the terminal that judges the selected files against it. Which part of
 // an identifier a predicate looks at is the compile function it passes in, so that pairing is stated once

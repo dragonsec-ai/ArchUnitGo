@@ -2807,3 +2807,91 @@ Deviations from the issue text, `AGENTS.md` or sibling convention. One line each
   somebody adds is one more package-level function: it makes that column, *the two families without a second
   spelling*, `docs/slices.md`'s *no shorter alias* and `docs/metrics.md`'s *no second spelling* all false at
   once, and no count of the surface and no lookup of what a page names can fail for a name that is not there.
+
+## Agent-native failure output
+
+The failure of a rule is read by a person in a terminal, by a CI log, and more and more by a coding agent that
+ran `go test ./...` in the middle of a task. Every ArchUnit port now writes it to one contract: say which rule
+broke and why, point at the exact import to change, explain an empty selection, and close with a note on what
+the right fix usually is.
+
+- WHY: the header — `Rule:`, `Because:`, `Compiled:` — is written by `AssertPasses`, not by `ResultFactory`.
+  A factory is handed violations and not the rule they broke, so only the helper that holds the rule can say
+  which one it was. `Rule:` is the rule's `String()`, unchanged, with the port's own quotes; `Because:` and
+  `Compiled:` come from the new optional interface `fluentapi.Explained`, so a `Checkable` of a caller's own
+  that implements neither gets no header and its report starts at the count, as before. A message with a
+  header starts with a newline, which is what makes the labels line up under the `file.go:12:` prefix the
+  testing package puts in front of the first line. A value written over several lines — a `Because` with a
+  line break in it — goes on in the column its first line starts in, as in the TypeScript port, so that its
+  second line does not read as a line of the report.
+- WHY: `Because` is on the value every predicate hands back — the eleven terminals — and on `LayersBuilder`,
+  so that a reason given before the first `Layer` survives every `WhereLayer` after it. It is not on the
+  entry or the scope stage: a reason is about the whole rule, and a rule is only whole at its terminal. Every
+  receiver is a value receiver that copies and sets, like every other verb. The reason is trimmed; a blank
+  one is a `UserError` wrapping `fluentapi.ErrBlankReason`, deferred through `rejecting` like an unreadable
+  pattern, so the chain still builds and `Check` reports the mistake. The reason is not in `String()`: the
+  sentence is the rule, and two rules that differ only in their reason are the same rule.
+- WHY: `Compiled:` shows only patterns written as globs, each beside the regular expression it was compiled
+  into, deduplicated by source and expression, exclusions included. A regex pattern would only repeat
+  itself and an `InFile` literal has nothing to compile. `matching.Pattern` gained `Regex()` and `FromGlob()`
+  and `matching.Filter` gained `Patterns()`, which is the filter's own pattern followed by its exclusions.
+- WHY: an import's position lives on the `Edge`, as `Line`, `Column` and `Specifier` — plain comparable
+  fields, so `Edge` stays usable as a map key — and on `ImportInfo`, where EXTRACT reads it with
+  `PositionFor(…, false)` so that a `//line` directive cannot move a position into another file. Merging
+  parallel edges keeps the import written first, which makes a merge order-independent. A violation of the
+  files family's two dependency predicates carries the edges it was broken by (`Edges`); the layers and
+  slices violations already did, through their cumulated edges.
+- WHY: a dependency is reported as one line per import site — `ui/plain.go:3:8 → db/conn.go, db/db.go
+  import "example.com/shop/db"` — with every file one import reached grouped on its line, because the
+  import is the thing to change and a package import reaches every file of the package. There is no cap on
+  these lines; `MaxViolations` still cuts the list of violations. An edge with no position, which only a
+  hand-built graph has, is written `source → target` rather than given an invented position. The absence
+  moods keep their sentence (`it depends on none of them`), because there is no import to point at.
+- WHY: a layer or slice violation keeps its sentence — `layer "ui": may not depend on layers "db"; it depends
+  on db` — and lists the imports beneath it instead of after `through`. The pair is the architectural fact,
+  and the imports are where to change it. A cycle is the imports that close it, one per step.
+- WHY: the empty-test text is the cross-port wording, with this port's noun and option syntax
+  (`archunit.CheckOptions{AllowEmptyTests: true}`). `EmptyTestPopulation` and `EmptyTestViolation` gained
+  `Role` (subject or object), `Group` (`layer "cache"`, `slice "ui"`) and `Noun` (`class`, `package`), so the
+  sentence says which side of the rule selected nothing and what it found none of. A metrics rule names the
+  selection that came back empty with the verbs that made it: the files and the folder, path and name
+  patterns when those selected none, and the classes and the class patterns when those selected no class
+  among the files — `no file matches "service/**"` would be false of a folder that has files. The
+  object-side guards that existed are kept and none were added: the object of `DependOnExternalModules`
+  stays unguarded, for the reason its `Check` gives.
+- WHY: the closing note is one constant, painted as a hint, written after the list and the truncation line,
+  once per message, and only when at least one violation is not an empty test: an empty selection is fixed
+  in the rule's pattern, and a note telling the reader to change the code would be wrong there. In a suite,
+  `AssertAllPass` leaves it out of every subtest and reports it once, as a failure of the parent test after
+  the last subtest — the parent fails whenever a subtest does, so this adds a line rather than a failure.
+- WHY: color stays opt-in — the zero palette is plain text everywhere, as the README always said — and the
+  assert helpers add the cross-port precedence on top of a palette that was asked for: `NO_COLOR` set and not
+  empty turns color off, `FORCE_COLOR` set turns it on unless it is `0` or `false`, and otherwise color is
+  on only when standard output is a character device. The factories stay pure and paint with exactly the
+  palette they are given. Dropping a configured palette where color is not wanted changes behavior on
+  purpose: a suite that asked for `DefaultPalette` used to put escape sequences into CI logs and agent
+  transcripts, and `FORCE_COLOR=1` is the opt-in back. Only a bare `go test` in a package directory has a
+  terminal for standard output; `go test ./...` pipes it.
+- WHY: a violation kind the factory has not been taught to phrase is written as its kind — or as `%T` when it
+  has no kind, instead of a bare type name — and its own `String()` when it has one. Without one it is
+  written as its simple fields, `{File:a.go Line:12}`: strings, numbers and bools, read through a pointer that
+  is not nil. `%+v` was tried and rejected, because it prints a pointer field as an address, which differs
+  from run to run and means nothing to a reader; a slice, a map or a nested struct is left out too, since it
+  is the shape a phrasing has to be written for.
+- WHY: a file a build constraint excludes on the host stays out of the graph, as the decision under issue
+  #8 says (*on a Mac, a `_windows.go` file is not a node*), and the README now lists it with what stays
+  invisible, beside its two remedies: `CheckOptions.BuildTags`, or the architecture tests run in CI under
+  each platform that ships. Reading the files `go/packages` reports as `IgnoredFiles` as nodes was tried and
+  rejected, because it reports what no build has: a cycle between `a_windows.go` and `b_linux.go`, a method
+  declared once per platform counted twice, a per-platform type measured as two subjects, importers of a
+  package pointed at its `//go:build tools` file of `package tools`, and metrics rules failing on a
+  `//go:build ignore` template that is not Go.
+- WHY: `//go:linkname` gets no fifth `ImportKind`, and references between files of one package get no edge.
+  Neither is an import, so neither has a declaration to point a reader at; both are written down as limits in
+  the extractor's doc comment and in the README instead of being half-modeled.
+- WHY: the README has a short section for coding agents with a snippet for a project's `AGENTS.md`, because
+  an agent that knows the rules before it writes code breaks fewer of them. `docs_test.go` exempts `Because`
+  and `Explanation` from the per-family verb lists, like the other methods every family shares, because
+  `docs/grammar.md` documents them once.
+- WHY: this repository's own suite gives every rule a reason with `Because`, condensed from the comment
+  above it, so its own failures read the way it tells users theirs should.

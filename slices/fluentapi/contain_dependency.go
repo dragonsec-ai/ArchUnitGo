@@ -124,6 +124,25 @@ func (c SlicesDependencyCondition) String() string {
 	return c.rule.render(c.stages()...)
 }
 
+// Because records why the rule exists, and hands back the rule with the reason on it for the line a
+// failure prints under the rule's sentence:
+//
+//	Because("a feature reaches another only through its published API")
+//
+// The reason is trimmed and survives every verb chained after it, and a later Because replaces it. A
+// blank reason is rejected: Check returns the UserError wrapping common/fluentapi.ErrBlankReason.
+func (c SlicesDependencyCondition) Because(reason string) SlicesDependencyCondition {
+	explained := c
+	explained.rule = c.rule.because(reason)
+	return explained
+}
+
+// Explanation is the rule's reason and the pattern its slicing was written with, for the header of its
+// failure.
+func (c SlicesDependencyCondition) Explanation() kernel.Explanation {
+	return c.rule.explanation()
+}
+
 // stages are the parts of the sentence this predicate adds, ready for slicesRule.render: the predicate and
 // the pair of slices, as one stage, because they are one verb.
 func (c SlicesDependencyCondition) stages() []string {
@@ -147,11 +166,16 @@ func (c SlicesDependencyCondition) populations(membership map[string][]string) [
 	if len(membership) == 0 {
 		return populations
 	}
-	for _, slice := range []string{c.from, c.to} {
+	for _, slice := range []struct {
+		name string
+		role assertion.SelectionRole
+	}{{name: c.from, role: assertion.RoleSubject}, {name: c.to, role: assertion.RoleObject}} {
 		populations = append(populations, kernel.EmptyTestPopulation{
-			Subject:   `files in slice "` + slice + `"`,
-			Matched:   len(membership[slice]),
+			Subject:   `files in slice "` + slice.name + `"`,
+			Matched:   len(membership[slice.name]),
 			Selectors: c.rule.scope.selectors(),
+			Role:      slice.role,
+			Group:     `slice "` + slice.name + `"`,
 		})
 	}
 	return populations

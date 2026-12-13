@@ -163,6 +163,25 @@ func (c FilesDependencyCondition) String() string {
 	return c.rule.render(c.stages()...)
 }
 
+// Because records why the rule exists, and hands back the rule with the reason on it for the line a
+// failure prints under the rule's sentence:
+//
+//	Because("the UI reaches the database only through services")
+//
+// The reason is trimmed and survives every verb chained after it, and a later Because replaces it. A
+// blank reason is rejected: Check returns the UserError wrapping common/fluentapi.ErrBlankReason.
+func (c FilesDependencyCondition) Because(reason string) FilesDependencyCondition {
+	explained := c
+	explained.rule = c.rule.because(reason)
+	return explained
+}
+
+// Explanation is the rule's reason and the patterns it was written with: its scope's, then the ones the
+// files it depends on are matched against — for the header of its failure.
+func (c FilesDependencyCondition) Explanation() kernel.Explanation {
+	return c.rule.explanation(c.objects...)
+}
+
 // stages are the parts of the sentence this predicate and its object add, ready for filesRule.render: the
 // predicate as the user typed it, then one per object verb, in the order they were chained.
 func (c FilesDependencyCondition) stages() []string {
@@ -217,5 +236,6 @@ func (c FilesDependencyCondition) populations(subjects, objects int) []kernel.Em
 		Subject:   "files to depend on",
 		Matched:   objects,
 		Selectors: c.objects,
+		Role:      assertion.RoleObject,
 	})
 }

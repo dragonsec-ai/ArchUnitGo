@@ -33,8 +33,8 @@ const (
 	// docsLandingPage is the page a reader arrives at, and the one that links to all the others.
 	docsLandingPage = "docs/index.md"
 	// docsGrammarPage is where the vocabulary shared by every family is documented once, which is what
-	// lets the family pages leave the three self-describing methods out — and where the entry points and
-	// each family's exclusion verbs are stated as counted sets nobody else's page repeats.
+	// lets the family pages leave the self-describing methods and Because out — and where the entry points
+	// and each family's exclusion verbs are stated as counted sets nobody else's page repeats.
 	docsGrammarPage = "docs/grammar.md"
 	// docsPatternsPage is the glob syntax, and with it the projections behind the slicing verbs: a table of
 	// the ones a caller can hold, stated as a count of what the surface exports.
@@ -294,9 +294,9 @@ func TestEveryPageOfTheDocsSiteIsLinkedFromTheLandingPage(t *testing.T) {
 // Membership is exact rather than a substring search, for the reason namesTheDocumentNames exists: a page
 // naming `ShouldBeBelow` and nothing else satisfies strings.Contains(page, "ShouldBe").
 //
-// The three self-describing methods are exempt because docs/grammar.md documents them once for every
-// family — which is checked here too, so the exemption stays honest instead of becoming three verbs no
-// page has to name.
+// The self-describing methods, and Because, are exempt because docs/grammar.md documents them once for
+// every family — which is checked here too, so the exemption stays honest instead of becoming verbs no page
+// has to name.
 func TestEveryFamilyPageNamesEveryVerbOfItsFamily(t *testing.T) {
 	declared := declarationsOfThisModule(t)
 
@@ -897,14 +897,15 @@ func terminalsOf(declared declarations, pkg, receiver string) []string {
 	return found
 }
 
-// methodsEveryFamilyShares are the three methods that let a chain describe itself rather than judge
-// anything. They are not on every stage of every family — `String` is on all but LayerPolicyBuilder, `Mood`
-// on the mood stage the files and slices families have, `Selectors` on the files and metrics scope stages —
-// which is why the exemption is by name: wherever a family declares one, docs/grammar.md is where it is
-// documented, for all five at once. That is why a family page is not asked to name them, and why the test
-// that exempts them also holds that page to naming them.
+// methodsEveryFamilyShares are the methods that let a chain describe itself rather than judge anything,
+// and Because, which records why a rule exists for its failure to say. They are not on every stage of
+// every family — `String` is on all but LayerPolicyBuilder, `Mood` on the mood stage the files and slices
+// families have, `Selectors` on the files and metrics scope stages, `Because` and `Explanation` on every
+// terminal and on LayersBuilder — which is why the exemption is by name: wherever a family declares one,
+// docs/grammar.md is where it is documented, for all five at once. That is why a family page is not asked
+// to name them, and why the test that exempts them also holds that page to naming them.
 func methodsEveryFamilyShares() []string {
-	return []string{"String", "Mood", "Selectors"}
+	return []string{"String", "Mood", "Selectors", "Because", "Explanation"}
 }
 
 // markdownLink is a Markdown link, and the group is what it points at. Only this spelling is looked for:

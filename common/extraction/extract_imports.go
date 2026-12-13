@@ -23,6 +23,15 @@ type ImportInfo struct {
 	// IgnoreDirective when it wrote none. Whether it is honored is the extractor's question, asked
 	// through SourceOptions.IgnoresImport, because a scoped directive depends on what the analysis is.
 	Ignore IgnoreDirective
+	// Line and Column are where the declaration starts — at its name, or at its path when it has none —
+	// counted from one the way the toolchain counts them, columns in bytes. They are what a report points
+	// a reader at, so they are the declaration's own: an ImportInfo built by hand leaves them zero, and a
+	// report then has no position to give rather than a wrong one.
+	Line   int
+	Column int
+	// Specifier is the declaration as the file spelled it, keyword included — `import "fmt"`, `import d
+	// "example.com/x/db"`, `import _ "embed"` — which is what a report quotes beside the position.
+	Specifier string
 }
 
 // ExtractImports reads one Go file and lists the imports it declares, in the order they appear. It is
@@ -62,6 +71,10 @@ func ExtractImports(path string) ([]ImportInfo, error) {
 		if !quoted {
 			continue
 		}
+		// The physical position, not one a `//line` directive maps to another file: the report names
+		// this file, so the line it gives has to be this file's line.
+		position := fileSet.PositionFor(spec.Pos(), false)
+		imported.Line, imported.Column = position.Line, position.Column
 		imports = append(imports, imported)
 	}
 	if parseError != nil {
@@ -81,7 +94,22 @@ func importInfo(spec *ast.ImportSpec, directives ignoreDirectives) (ImportInfo, 
 	if err != nil || path == "" {
 		return ImportInfo{}, false
 	}
-	return ImportInfo{Path: path, Kind: importKind(spec), Ignore: directives.of(spec)}, true
+	return ImportInfo{
+		Path:      path,
+		Kind:      importKind(spec),
+		Ignore:    directives.of(spec),
+		Specifier: specifier(spec),
+	}, true
+}
+
+// specifier spells an import declaration the way its file wrote it — the name it gave the package, if
+// any, and the path literal with its own quotes — behind the keyword, which a grouped declaration
+// writes once for all of its imports and a reader still needs in front of each one.
+func specifier(spec *ast.ImportSpec) string {
+	if spec.Name == nil {
+		return "import " + spec.Path.Value
+	}
+	return "import " + spec.Name.Name + " " + spec.Path.Value
 }
 
 // importKind names the flavor of an import declaration from the name the file gave it. An import with

@@ -97,3 +97,22 @@ func (c FilesCyclesCondition) Check(options *kernel.CheckOptions) ([]assertion.V
 func (c FilesCyclesCondition) String() string {
 	return c.rule.render("have no cycles")
 }
+
+// Because records why the rule exists, and hands back the rule with the reason on it for the line a
+// failure prints under the rule's sentence:
+//
+//	Because("a cycle has no layer that can be changed alone")
+//
+// The reason is trimmed and survives every verb chained after it, and a later Because replaces it. A
+// blank reason is rejected: Check returns the UserError wrapping common/fluentapi.ErrBlankReason.
+func (c FilesCyclesCondition) Because(reason string) FilesCyclesCondition {
+	explained := c
+	explained.rule = c.rule.because(reason)
+	return explained
+}
+
+// Explanation is the rule's reason and the patterns its scope was written with, for the header of its
+// failure.
+func (c FilesCyclesCondition) Explanation() kernel.Explanation {
+	return c.rule.explanation()
+}

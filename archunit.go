@@ -525,7 +525,7 @@ type AssertOptions = archtest.AssertOptions
 
 // Palette is which color each part of a report is painted in, one field per role a piece of a message plays:
 // the offender, the rule it broke, what was found instead. The zero Palette paints nothing, so color is
-// something a caller opts into.
+// something a caller opts into — and the assert helpers use it only where their output goes to a terminal.
 type Palette = archtest.Palette
 
 // Color is a terminal color a report paints one part of a message in. It is a closed set of names rather
@@ -806,15 +806,19 @@ func NewViolationFactory(options *MessageOptions) ViolationFactory {
 //			InFolder("internal/api/**").
 //			ShouldNot().
 //			DependOnFiles().
-//			InFolder("internal/db/**")
+//			InFolder("internal/db/**").
+//			Because("the API reaches the database only through the services, which check permissions")
 //
 //		archunit.AssertPasses(t, rule, nil)
 //	}
 //
-// A rule that holds reports nothing; one that does not is a single t.Error carrying the rule as it was written
-// and then the numbered violations. A nil *AssertOptions means the defaults, which is why this needs no
-// configuration to be useful, and AssertOptions is how a suite asks for color, a violation limit or a check
-// that allows an empty selection.
+// A rule that holds reports nothing. One that does not is a single t.Error: a header with the rule as it was
+// written, the reason Because gave it and the regular expression each glob became; the numbered violations,
+// a dependency among them shown as the imports that made it, by file, line and column; and a closing note
+// saying the usual fix is the code rather than the rule. A nil *AssertOptions means the defaults, which is why
+// this needs no configuration to be useful, and AssertOptions is how a suite asks for color, a violation limit
+// or a check that allows an empty selection. Color asked for is used only on a terminal, NO_COLOR and
+// FORCE_COLOR deciding first, so a CI log stays plain text.
 //
 // This frame marks itself as a helper too, for the same reason the one it delegates to does: the first unmarked
 // frame on the stack is the one a framework blames, and a re-export that did not mark itself would move every
@@ -847,6 +851,9 @@ func AssertPasses(t TestingT, rule Checkable, options *AssertOptions) {
 // sorted order of their names, so a suite's output is the same on every run, and `go test -run` selects one
 // rule of it by that name. A suite with no rules in it is a failure rather than a pass, for the same reason a
 // rule that selected no file is.
+//
+// A rule that does not hold fails its subtest with the header and the violations, and the closing note is
+// printed once, as a failure of the suite's own test after the last subtest, rather than under every rule.
 //
 // A nil *AssertOptions means the defaults, and the bag is the whole suite's — the one rule that needs knobs of
 // its own is asserted beside the suite with its own AssertPasses call.

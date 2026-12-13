@@ -29,8 +29,9 @@
 // one rule family's failure has then learned all of them. Palette names the parts of that shape rather
 // than the rule families, for the same reason.
 //
-// A nil *MessageOptions means the defaults everywhere: plain text, every violation listed. Color is opted
-// into, because test output is read from a CI log as often as from a terminal.
+// A nil *MessageOptions means the defaults everywhere: plain text, every violation listed. The factories paint
+// only with the palette they are given, so what they build is the same on every machine; the assert helpers
+// are what decide whether there is a terminal to paint for, and AssertPasses says how.
 //
 // The package is named archtest and not testing, which is the name the layout table and the sibling ports
 // use. A package called testing shadows the stdlib testing in exactly the file that needs both — a test —
@@ -39,7 +40,10 @@
 package archtest
 
 import (
+	"cmp"
 	"fmt"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -52,12 +56,18 @@ import (
 	slicesassertion "github.com/LukasNiessen/ArchUnitGo/slices/assertion"
 )
 
-// emptyTestHint is what a report adds to an empty-test violation, and the one message in this layer that
-// explains the library rather than the code under it: a rule that selected nothing is the highest-value
-// defensive check there is, and it is also the failure a reader is most likely to think is a bug in the
-// library. Naming the opt-out is what turns the report into an answer.
-const emptyTestHint = "an empty rule would hold forever, so selecting nothing is a violation rather " +
-	"than a pass (AllowEmptyTests opts out)"
+// allowEmptyTests is the opt-out an empty-test violation names, spelled as the Go a reader would type: the
+// report is the one place a reader who believes the library is broken looks, and naming the switch, with the
+// reasons to leave it alone in front of it, is what turns the report into an answer.
+const allowEmptyTests = "archunit.CheckOptions{AllowEmptyTests: true}"
+
+// arrow joins the two ends of a dependency in every line of a report that names one: the file an import was
+// written in and the files it reached, or two groups of files and the dependency between them.
+const arrow = " → "
+
+// referenceGap separates a reference's two ends from the import it was written as, wide enough to tell the
+// import apart from the list of files in front of it at a glance.
+const referenceGap = "   "
 
 // cyclesRequirement is the sentence a cycle violation broke. It is spelled out rather than read off the
 // violation because `have no cycles` is the one predicate that exists in a single mood: its negation would
@@ -95,21 +105,35 @@ func NewViolationFactory(options *MessageOptions) ViolationFactory {
 	return ViolationFactory{palette: options.WithDefaults().Palette}
 }
 
-// Message is the sentence one violation reads as: what disagreed with the rule, the requirement it broke
-// in the words the rule was written in, and what was found instead.
+// Message is what one violation reads as: what disagreed with the rule, the requirement it broke in the
+// words the rule was written in, and what was found instead — or, for a violation a dependency is the whole
+// of, the import that is the offense, where it was written.
 //
 //	common/matching/filter.go: should, filename matches "regex_factory.go"; it does not
-//	files/api/handler.go: should not, depend on files, path without filename matches "files/db"; it depends on files/db/conn.go
-//	files/domain/order.go: should not, depend on external modules, path matches "*.*/**"; it depends on gorm.io/gorm
-//	common/a.go: should, have no cycles; it depends on itself through common/a.go -> common/b.go -> common/a.go
-//	layer "db": may not depend on layers "api"; it depends on api through db/conn.go -> api/handler.go
+//	files/api/handler.go:5:2 → files/db/conn.go, files/db/query.go   import "example.com/app/files/db"
+//	files/domain/order.go:7:2 → gorm.io/gorm   import "gorm.io/gorm"
+//	common/a.go:3:8 → common/b.go   import "example.com/app/common/b"
+//	common/b.go:4:8 → common/a.go   import "example.com/app/common/a"
+//	layer "db": may not depend on layers "api"; it depends on api
+//	db/conn.go:6:2 → api/handler.go   import "example.com/app/api"
 //	component "internal/db": should not, be in zone of pain; it is, at abstractness 0 and instability 0
 //	internal/api/handler.go: should, be below 400; it is not, at lines of code 900
 //	internal/api.Handler: should, satisfy "be at most 10 methods wide"; it does not, at method count 40
-//	slice "api": should not, contain dependency "db"; it depends on db through api/handler.go -> db/conn.go
-//	slice "api": should, adhere to diagram; it depends on db, which the diagram does not draw through api/a.go -> db/b.go
+//	slice "api": should not, contain dependency "db"; it depends on db
+//	api/handler.go:5:2 → db/conn.go   import "example.com/app/db"
 //	component "cache": should, adhere to diagram; the project has no slice for it
-//	no files matched: path without filename matches "common/renamed"; an empty rule would hold forever, ...
+//	Empty test: no file matches "common/renamed/**" (the files this rule checks), so it checks nothing.
+//	This check is deliberate: a rule that selects no files always passes and protects nothing. ...
+//
+// A message is one line or several: a dependency-style violation is one line per import that broke the rule
+// — a cycle one per step of it, a pair of layers or slices its own sentence and then the imports that
+// connect them — and an empty test is the four lines that say why selecting nothing fails. Lines after the
+// first carry no indentation of their own; ResultFactory.Result indents them under the first.
+//
+// An import's line reads `path:line:column → files it reached   the import as written`, because that is
+// the line an editor opens, the files a reader would otherwise have to work out from an import path, and
+// the text to go and delete. An edge that carries no position — one built by hand — names its two ends and
+// nothing else, rather than a position that is not true.
 //
 // The requirement is always rendered as the rule stated it, never as its negation — `should not, filename
 // matches "*_test.go"` and not "filename does not match" — which is what keeps assertion.Mood.Holds the
@@ -117,10 +141,10 @@ func NewViolationFactory(options *MessageOptions) ViolationFactory {
 // found follows from the violation existing at all: under `should` the requirement does not hold, under
 // `should not` it does.
 //
-// A violation of a kind this layer has not been taught is phrased from its kind and its own String, and a
-// nil violation reads as "(no violation)". Neither is a panic: this layer's whole job is to describe
-// somebody else's failing test, and taking their test process down while doing it is the one outcome
-// worse than a vague message.
+// A violation of a kind this layer has not been taught is phrased from its kind and whatever it can say
+// about itself, and a nil violation reads as "(no violation)". Neither is a panic: this layer's whole job
+// is to describe somebody else's failing test, and taking their test process down while doing it is the
+// one outcome worse than a vague message.
 func (f ViolationFactory) Message(violation kernel.Violation) string {
 	if violation == nil {
 		// A nil in a []Violation is a bug in whatever built the list, and it is reported rather than
@@ -171,40 +195,121 @@ func (f ViolationFactory) Messages(violations []kernel.Violation) []string {
 	return messages
 }
 
-// emptyTest phrases a rule that selected nothing: what it was selecting, the selectors that described the
-// empty set, and the note that this is a violation on purpose.
+// emptyTest phrases a rule that selected nothing, in the four lines every ArchUnit port says it in: which
+// patterns came to nothing, then why that is a failure on purpose, what usually caused it, and the switch for
+// a selection that is meant to be empty.
 //
-// The hint is painted in the palette's quietest color rather than left out, because the alternative is a
-// reader who believes the library is broken. The selectors are the whole diagnosis — one of those patterns
-// is the stale one — so a violation carrying none says only that nothing matched.
+//	Empty test: no file matches "internal/apis/**" (the files this rule checks), so it checks nothing.
+//	This check is deliberate: a rule that selects no files always passes and protects nothing.
+//	Usually the pattern has a typo, or the files were moved or renamed.
+//	If the selection is meant to be empty, or you have another clear reason, you can turn this check off with archunit.CheckOptions{AllowEmptyTests: true}.
+//
+// The patterns are quoted as the user wrote them, joined with `and` as the selectors are combined, because one
+// of them is the stale one and they are the words a reader searches their test for. The side of the rule is
+// named, as the dependencies a relational rule targets when it is the object that came to nothing, and so is
+// the group — `for layer "db"` — of a selection that matched files and none of them in that group. A
+// violation carrying no selector says only that there was nothing to check.
+//
+// The explanation is painted in the palette's quietest color rather than left out, because the alternative is
+// a reader who believes the library is broken, and the line that names the patterns in the requirement color,
+// because it is the one to act on.
 func (f ViolationFactory) emptyTest(violation kernel.EmptyTestViolation) string {
-	matched := "nothing matched"
-	if violation.Subject != "" {
-		matched = "no " + violation.Subject + " matched"
+	noun, nouns := selectionNoun(violation)
+	group := ""
+	if violation.Group != "" {
+		group = " for " + violation.Group
 	}
-	message := f.palette.Subject.Paint(matched)
+	selected := "Empty test: this rule found no " + nouns + " to check" + group + ", so it checks nothing."
 	if len(violation.Selectors) > 0 {
-		message += ": " + f.palette.Requirement.Paint(clauses(violation.Selectors))
+		side := "the " + nouns + " this rule checks"
+		if violation.Role == kernel.RoleObject {
+			side = "the dependencies this rule targets"
+		}
+		selected = "Empty test: no " + noun + " matches " + patternsAsWritten(violation.Selectors) + group +
+			" (" + side + "), so it checks nothing."
 	}
-	return message + "; " + f.palette.Hint.Paint(emptyTestHint)
+	return strings.Join([]string{
+		f.palette.Requirement.Paint(selected),
+		f.palette.Hint.Paint("This check is deliberate: a rule that selects no " + nouns +
+			" always passes and protects nothing."),
+		f.palette.Hint.Paint("Usually the pattern has a typo, or the " + nouns + " were moved or renamed."),
+		f.palette.Hint.Paint("If the selection is meant to be empty, or you have another clear reason, " +
+			"you can turn this check off with " + allowEmptyTests + "."),
+	}, "\n")
 }
 
-// cycle phrases a circular dependency between files as the path that has to be broken, closing onto the
-// file it started from.
+// selectionNoun is what an empty selection was made of, once and counted: the noun the violation carries
+// when the rule could say, `class` when every selector reads a classname, and `file` — what nearly every
+// selector selects — otherwise.
+func selectionNoun(violation kernel.EmptyTestViolation) (string, string) {
+	noun := violation.Noun
+	if noun == "" {
+		noun = "file"
+		if len(violation.Selectors) > 0 && !slices.ContainsFunc(violation.Selectors, func(selector matching.Filter) bool {
+			return selector.Target() != matching.TargetClassname
+		}) {
+			noun = "class"
+		}
+	}
+	if strings.HasSuffix(noun, "s") {
+		return noun, noun + "es"
+	}
+	return noun, noun + "s"
+}
+
+// patternsAsWritten renders the patterns of a selection the way the user typed them, quoted — each selector's
+// own and then the ones its `except` took back out — with `and` between the selectors, which is how a chain
+// of them is combined. Which part of an identifier a pattern was read against is left out: the pattern is
+// what a reader searches their test for, and the rest of the rule is in the header above.
+func patternsAsWritten(selectors []matching.Filter) string {
+	phrases := make([]string, 0, len(selectors))
+	for _, selector := range selectors {
+		patterns := selector.Patterns()
+		phrase := quoted(patterns[0].Source())
+		if len(patterns) > 1 {
+			excepted := make([]string, 0, len(patterns)-1)
+			for _, exclusion := range patterns[1:] {
+				excepted = append(excepted, quoted(exclusion.Source()))
+			}
+			phrase += " except " + strings.Join(excepted, ", ")
+		}
+		phrases = append(phrases, phrase)
+	}
+	return strings.Join(phrases, " and ")
+}
+
+// quoted puts a pattern in the double quotes every pattern in a report is shown in, the ones a Go test
+// typed it in.
+func quoted(pattern string) string {
+	return `"` + pattern + `"`
+}
+
+// cycle phrases a circular dependency between files as the imports that close it, one line per step in the
+// order the cycle runs, starting from the file it closes onto:
 //
-// The subject is the file the cycle closes onto rather than the set of them, because a reader has to open
-// one file to start unpicking it and the whole path follows in the finding. The path is assembled here
-// rather than taken from the circuit's own String, so that it is one piece a palette can paint and so that
-// how a cycle reads stays this layer's decision.
+//	common/a.go:3:8 → common/b.go   import "example.com/app/common/b"
+//	common/b.go:4:8 → common/a.go   import "example.com/app/common/a"
+//
+// Each step is an import somebody wrote, and removing any one of them breaks the cycle, so the lines are the
+// list of places to choose from. A step that carries no import of its own — a circuit built by hand — names
+// its two files instead.
 func (f ViolationFactory) cycle(violation filesassertion.CycleViolation) string {
-	files := violation.Files()
-	if len(files) == 0 {
+	steps := violation.Cycle.Edges()
+	if len(steps) == 0 {
 		// The enumeration cannot produce a circuit of no files; a violation built by hand can, and a
 		// report of it says so rather than naming a file that is not there.
 		return f.sentence("a cycle through no files", cyclesRequirement, "")
 	}
-	path := strings.Join(files, " -> ") + " -> " + files[0]
-	return f.sentence(files[0], cyclesRequirement, "it depends on itself through "+path)
+	lines := make([]string, 0, len(steps))
+	for _, step := range steps {
+		written := step.CumulatedEdges()
+		if len(written) == 0 {
+			lines = append(lines, f.unwritten(step.SourceLabel(), []string{step.TargetLabel()}))
+			continue
+		}
+		lines = append(lines, f.references(written)...)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // naming phrases a file that is not named, or not placed, the way a rule requires. Which part of the
@@ -226,20 +331,20 @@ func (f ViolationFactory) adherence(violation filesassertion.AdherenceViolation)
 // dependency phrases a file that depends on the files a rule named where that was forbidden, or on none of
 // them where it was required.
 //
-// The finding is the dependencies the violation carries, which is what a reader has to go and unpick under
-// `should not`, and their absence — "it depends on none of them" — is the whole of the offense under
-// `should`. Nothing here branches on the mood to decide which: the list is empty exactly when the absence
-// is the offense.
+// Under `should not` the dependencies are the offense, and the message is the imports that made them, one
+// line each — the rule they broke is the header above the list. Under `should` their absence is the whole
+// of the offense, and there is no import to point at, so the message is the sentence: the file, the
+// requirement, and "it depends on none of them". Nothing here branches on the mood to decide which: the
+// list is empty exactly when the absence is the offense.
 func (f ViolationFactory) dependency(violation filesassertion.DependencyViolation) string {
-	requirement := violation.Mood.String() + ", depend on files"
-	if len(violation.Required) > 0 {
-		requirement += ", " + clauses(violation.Required)
+	if len(violation.Dependencies) == 0 {
+		requirement := violation.Mood.String() + ", depend on files"
+		if len(violation.Required) > 0 {
+			requirement += ", " + clauses(violation.Required)
+		}
+		return f.sentence(violation.File, requirement, "it depends on none of them")
 	}
-	finding := "it depends on none of them"
-	if len(violation.Dependencies) > 0 {
-		finding = "it depends on " + strings.Join(violation.Dependencies, ", ")
-	}
-	return f.sentence(violation.File, requirement, finding)
+	return f.imports(violation.File, violation.Dependencies, violation.Edges)
 }
 
 // externalDependency phrases a file that depends on the external modules a rule named where that was
@@ -250,33 +355,36 @@ func (f ViolationFactory) dependency(violation filesassertion.DependencyViolatio
 // two objects are different things to a reader: one names folders of this project, the other names somebody
 // else's modules. The selectors are joined with `or` rather than with a comma, which is the difference that
 // makes them alternatives, and it is the one thing a report of this family must not blur.
+//
+// A file that does depend on them is phrased as the imports that did it, exactly as dependency phrases its
+// own; the target of each is the import path, which is what an external dependency is known by here.
 func (f ViolationFactory) externalDependency(violation filesassertion.ExternalDependencyViolation) string {
-	requirement := violation.Mood.String() + ", depend on external modules"
-	if len(violation.Required) > 0 {
-		requirement += ", " + alternatives(violation.Required)
+	if len(violation.Modules) == 0 {
+		requirement := violation.Mood.String() + ", depend on external modules"
+		if len(violation.Required) > 0 {
+			requirement += ", " + alternatives(violation.Required)
+		}
+		return f.sentence(violation.File, requirement, "it depends on none of them")
 	}
-	finding := "it depends on none of them"
-	if len(violation.Modules) > 0 {
-		finding = "it depends on " + strings.Join(violation.Modules, ", ")
-	}
-	return f.sentence(violation.File, requirement, finding)
+	return f.imports(violation.File, violation.Modules, violation.Edges)
 }
 
 // layerDependency phrases one layer of a policy depending on another layer it may not: the pair of layers,
 // the clause that forbade it in the words it was written in, and the file dependencies that connect them.
 //
 // The subject is the depending layer rather than a file, because a layer policy fails per pair of layers and
-// the offense is that these two are connected at all — so the finding names the other layer first and the
-// concrete dependencies after it, which is the order a reader needs them in: what is wrong, then where to
-// look. A violation carrying no dependencies names the pair alone.
+// the offense is that these two are connected at all — so the sentence names the other layer, and the
+// imports that connect them follow it, one line each, which is the order a reader needs them in: what is
+// wrong, then where to look. A violation carrying no dependencies is the sentence alone.
 //
 // The mood is one word of the requirement here as it is everywhere else, but it is `may only`/`may not`
 // rather than `should`/`should not`: a layer policy is the one family whose user spells the mood as part of
 // the predicate, so `should not, may not depend on layers` would be the sentence nobody typed. Nothing is
 // inverted, exactly as in every other phrasing in this file — the requirement is what the clause said.
 func (f ViolationFactory) layerDependency(violation layersassertion.DependencyViolation) string {
-	finding := "it depends on " + violation.DependsOn + through(violation.Dependencies)
-	return f.sentence(`layer "`+violation.Layer+`"`, layerClause(violation.Mood, violation.Named), finding)
+	sentence := f.sentence(`layer "`+violation.Layer+`"`, layerClause(violation.Mood, violation.Named),
+		"it depends on "+violation.DependsOn)
+	return strings.Join(append([]string{sentence}, f.references(violation.Dependencies)...), "\n")
 }
 
 // metricsZone phrases a package sitting in one of the two corners of the abstractness/instability plane: the
@@ -352,16 +460,18 @@ func (f ViolationFactory) metricsSatisfaction(violation metricsassertion.Satisfa
 // typed without the end the subject already gave — `slice "api": should not, contain dependency "db"`. It is
 // the shape a relational rule about files reads in, one vocabulary up.
 //
+// The imports that connect the two follow the sentence, one line each, as they follow a layer's.
+//
 // The absent direction is real for this family, and it is phrased without branching on the mood: the
 // dependencies are empty exactly when their absence is the offense, which is the reading
 // ViolationFactory.dependency takes for the same reason.
 func (f ViolationFactory) sliceDependency(violation slicesassertion.DependencyViolation) string {
 	requirement := violation.Mood.String() + `, contain dependency "` + violation.DependsOn + `"`
-	finding := "it does not depend on " + violation.DependsOn
-	if len(violation.Dependencies) > 0 {
-		finding = "it depends on " + violation.DependsOn + through(violation.Dependencies)
+	if len(violation.Dependencies) == 0 {
+		return f.sentence(`slice "`+violation.Slice+`"`, requirement, "it does not depend on "+violation.DependsOn)
 	}
-	return f.sentence(`slice "`+violation.Slice+`"`, requirement, finding)
+	sentence := f.sentence(`slice "`+violation.Slice+`"`, requirement, "it depends on "+violation.DependsOn)
+	return strings.Join(append([]string{sentence}, f.references(violation.Dependencies)...), "\n")
 }
 
 // sliceDiagram phrases one place where a project and the component diagram somebody drew of it disagree: what
@@ -374,15 +484,15 @@ func (f ViolationFactory) sliceDependency(violation slicesassertion.DependencyVi
 // code, a component for the one about the drawing — so that a reader is told which of the two documents to open
 // before anything else.
 //
-// The concrete file dependencies are the tail of the finding, exactly as they are for every other family whose
-// subject is a group rather than a file: what is wrong, then where to look. The other two findings carry none,
-// which is what they say.
+// The imports that make an undrawn dependency follow the sentence, one line each, exactly as they do for every
+// other family whose subject is a group rather than a file: what is wrong, then where to look. The other two
+// findings carry none, which is what they say.
 func (f ViolationFactory) sliceDiagram(violation slicesassertion.DiagramViolation) string {
 	switch violation.Finding {
 	case slicesassertion.FindingUndrawnDependency:
-		finding := "it depends on " + violation.DependsOn + ", which the diagram does not draw" +
-			through(violation.Dependencies)
-		return f.sentence(`slice "`+violation.Slice+`"`, diagramRequirement, finding)
+		sentence := f.sentence(`slice "`+violation.Slice+`"`, diagramRequirement,
+			"it depends on "+violation.DependsOn+", which the diagram does not draw")
+		return strings.Join(append([]string{sentence}, f.references(violation.Dependencies)...), "\n")
 	case slicesassertion.FindingUndeclaredSlice:
 		return f.sentence(`slice "`+violation.Slice+`"`, diagramRequirement, "the diagram does not declare it")
 	case slicesassertion.FindingAbsentComponent:
@@ -395,22 +505,82 @@ func (f ViolationFactory) sliceDiagram(violation slicesassertion.DiagramViolatio
 	}
 }
 
-// through renders the concrete file dependencies a violation about two groups of files was broken by —
-// ` through a.go -> b.go, c.go -> d.go` — and the empty string when it carries none.
+// imports phrases a file whose dependencies are the offense as the imports that made them, and — for a
+// violation that carries the dependencies but not the imports, one built by hand — as the file and what it
+// depends on, joined by the arrow, rather than as a position that is not true.
+func (f ViolationFactory) imports(file string, dependencies []string, written extraction.Graph) string {
+	if len(written) == 0 {
+		return f.unwritten(file, dependencies)
+	}
+	return strings.Join(f.references(written), "\n")
+}
+
+// references renders the imports a violation was broken by, one line per import a file wrote:
 //
-// It is the tail of every finding in this file whose subject is a group rather than a file: what is wrong is
-// that the two groups are connected, and where to look is the imports that connect them, in that order. One
-// spelling serves every such family, because a reader who has learned to read one of them has learned them
-// all — which is what this whole package is for.
-func through(dependencies extraction.Graph) string {
-	if len(dependencies) == 0 {
-		return ""
+//	ui/plain.go:3:8 → db/db.go, db/query.go   import "example.com/app/db"
+//
+// Every edge one import produced is one line, with the files it reached comma-separated, because a Go import
+// names a package and reaches every file of it: there is one thing to delete, and a line per file would say
+// there were several. The lines are in the order a reader walks the code in — by file, then down the file —
+// and none is left out, because each is a place the rule is broken.
+//
+// It is the one spelling every family whose offense is a dependency shares, so that a reader who has learned
+// to read one of them has learned them all — which is what this whole package is for.
+func (f ViolationFactory) references(written extraction.Graph) []string {
+	reached := make(map[importSite][]string, len(written))
+	sites := make([]importSite, 0, len(written))
+	for _, edge := range written {
+		site := importSite{file: edge.Source, line: edge.Line, column: edge.Column, specifier: edge.Specifier}
+		if _, seen := reached[site]; !seen {
+			sites = append(sites, site)
+		}
+		reached[site] = append(reached[site], edge.Target)
 	}
-	rendered := make([]string, 0, len(dependencies))
-	for _, dependency := range dependencies {
-		rendered = append(rendered, dependency.Source+" -> "+dependency.Target)
+	slices.SortFunc(sites, compareSites)
+
+	lines := make([]string, 0, len(sites))
+	for _, site := range sites {
+		if site.line <= 0 {
+			lines = append(lines, f.unwritten(site.file, reached[site]))
+			continue
+		}
+		position := ":" + strconv.Itoa(site.line)
+		if site.column > 0 {
+			position += ":" + strconv.Itoa(site.column)
+		}
+		line := f.palette.Subject.Paint(site.file) + f.palette.Hint.Paint(position) + arrow +
+			f.palette.Finding.Paint(strings.Join(reached[site], ", "))
+		if site.specifier != "" {
+			line += referenceGap + f.palette.Hint.Paint(site.specifier)
+		}
+		lines = append(lines, line)
 	}
-	return " through " + strings.Join(rendered, ", ")
+	return lines
+}
+
+// unwritten renders a dependency nothing says where it was written — `ui/plain.go → db/db.go` — which is the
+// truth about an edge built by hand, and better than a position invented for it.
+func (f ViolationFactory) unwritten(source string, targets []string) string {
+	return f.palette.Subject.Paint(source) + arrow + f.palette.Finding.Paint(strings.Join(targets, ", "))
+}
+
+// importSite is one import as a file wrote it, which is what one line of references stands for.
+type importSite struct {
+	file      string
+	line      int
+	column    int
+	specifier string
+}
+
+// compareSites orders imports by file, then down the file, so that a reader works through a list top to
+// bottom; the specifier is the last word only so that the order is total.
+func compareSites(left, right importSite) int {
+	return cmp.Or(
+		cmp.Compare(left.file, right.file),
+		cmp.Compare(left.line, right.line),
+		cmp.Compare(left.column, right.column),
+		cmp.Compare(left.specifier, right.specifier),
+	)
 }
 
 // unphrased phrases a violation this layer has not been taught: its kind, and whatever it can say about
@@ -418,17 +588,71 @@ func through(dependencies extraction.Graph) string {
 //
 // Every violation type in the library renders itself for a log line, so a family whose phrasing is
 // outstanding reports its own String and a reader loses the wording rather than the information. A
-// violation that cannot even do that says so, and names what has to be taught — which is step 8 of
-// AGENTS.md's "Adding a new rule", and the only reminder a report can give.
+// violation that cannot even do that is printed by its simple fields, and the message names what has to be
+// taught — which is step 8 of AGENTS.md's "Adding a new rule", and the only reminder a report can give. A
+// violation with no kind is named by its Go type, so that a reader is never told only that something
+// unknown went wrong.
 func (f ViolationFactory) unphrased(violation kernel.Violation) string {
 	kind := string(violation.Kind())
 	if kind == "" {
-		kind = "unknown"
+		kind = fmt.Sprintf("%T", violation)
 	}
 	if described, ok := violation.(fmt.Stringer); ok {
 		return f.sentence(kind, described.String(), "")
 	}
-	return f.sentence(kind, "archtest.ViolationFactory has not been taught to phrase this kind", "")
+	return f.sentence(kind, simpleFields(violation),
+		"archtest.ViolationFactory has not been taught to phrase this kind")
+}
+
+// simpleFields is what a violation no phrasing was written for holds, in the shape `%+v` gives it —
+// `{File:internal/api/handler.go Line:12}` — with its strings, numbers and bools only, read through a
+// pointer that points at one. The rest is left out: a pointer `%+v` would print as an address that differs
+// from run to run and means nothing to a reader, and a slice, a map or a struct inside is the shape a
+// phrasing has to be written for, which the message asks for in the same breath.
+func simpleFields(violation kernel.Violation) string {
+	value := reflect.ValueOf(violation)
+	if value.Kind() == reflect.Pointer && !value.IsNil() {
+		value = value.Elem()
+	}
+	if value.Kind() != reflect.Struct {
+		if simple, ok := simpleValue(value); ok {
+			return simple
+		}
+		return "{}"
+	}
+	fields := make([]string, 0, value.NumField())
+	for index := range value.NumField() {
+		if simple, ok := simpleValue(value.Field(index)); ok {
+			fields = append(fields, value.Type().Field(index).Name+":"+simple)
+		}
+	}
+	return "{" + strings.Join(fields, " ") + "}"
+}
+
+// simpleValue is one value written the way `%v` writes it, when it is a string, a number or a bool, or a
+// pointer to one that is not nil. Anything else reports false, and so does a uintptr, which is a number
+// that holds an address.
+func simpleValue(value reflect.Value) (string, bool) {
+	if value.Kind() == reflect.Pointer {
+		if value.IsNil() {
+			return "", false
+		}
+		value = value.Elem()
+	}
+	switch value.Kind() {
+	case reflect.String:
+		return value.String(), true
+	case reflect.Bool:
+		return strconv.FormatBool(value.Bool()), true
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return strconv.FormatInt(value.Int(), 10), true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return strconv.FormatUint(value.Uint(), 10), true
+	case reflect.Float32, reflect.Float64:
+		return strconv.FormatFloat(value.Float(), 'g', -1, value.Type().Bits()), true
+	default:
+		return "", false
+	}
 }
 
 // sentence assembles the one shape every message in this layer has: the subject that disagreed with the

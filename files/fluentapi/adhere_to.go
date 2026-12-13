@@ -160,6 +160,25 @@ func (c FilesAdherenceCondition) String() string {
 	return c.rule.render(`adhere to "` + c.requirement + `"`)
 }
 
+// Because records why the rule exists, and hands back the rule with the reason on it for the line a
+// failure prints under the rule's sentence:
+//
+//	Because("a long file is a module waiting to be split")
+//
+// The reason is trimmed and survives every verb chained after it, and a later Because replaces it. A
+// blank reason is rejected: Check returns the UserError wrapping common/fluentapi.ErrBlankReason.
+func (c FilesAdherenceCondition) Because(reason string) FilesAdherenceCondition {
+	explained := c
+	explained.rule = c.rule.because(reason)
+	return explained
+}
+
+// Explanation is the rule's reason and the patterns its scope was written with, for the header of its
+// failure.
+func (c FilesAdherenceCondition) Explanation() kernel.Explanation {
+	return c.rule.explanation()
+}
+
 // adheringTo is both moods of the predicate: keep the user's function and the words describing it, and hand
 // back the terminal that asks the function about every selected file.
 //

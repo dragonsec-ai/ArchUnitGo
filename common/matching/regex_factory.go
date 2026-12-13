@@ -44,6 +44,9 @@ var ErrOneCapture = errors.New("pattern does not capture exactly one name")
 type Pattern struct {
 	source string
 	regex  *regexp.Regexp
+	// glob says the source was a glob, translated before it was compiled. It is what a report reads to
+	// decide whether showing the regular expression beside the source tells a reader anything.
+	glob bool
 }
 
 // PatternOptions are the knobs on pattern compilation. A nil *PatternOptions means the defaults,
@@ -82,7 +85,7 @@ func NewGlobPattern(glob string, options *PatternOptions) (Pattern, error) {
 	if err != nil {
 		return Pattern{}, err
 	}
-	return compilePattern(glob, body, options)
+	return globbed(compilePattern(glob, body, options))
 }
 
 // NewGlobCapturePattern compiles a glob that names what it matched: the same syntax NewGlobPattern
@@ -112,7 +115,7 @@ func NewGlobCapturePattern(glob string, options *PatternOptions) (Pattern, error
 	if err != nil {
 		return Pattern{}, err
 	}
-	return compileCapturePattern(glob, body, options)
+	return globbed(compileCapturePattern(glob, body, options))
 }
 
 // NewRegexPattern compiles a regular expression into a Pattern. The expression is taken as
@@ -156,11 +159,32 @@ func NewLiteralPattern(literal string, options *PatternOptions) (Pattern, error)
 	return compilePattern(literal, regexp.QuoteMeta(normalized), options)
 }
 
-// Source is the pattern as the user wrote it, for reports and violation data. The compiled regular
-// expression is deliberately not exposed: it is an implementation detail of matching, and a
-// violation should quote what the user typed.
+// Source is the pattern as the user wrote it, for reports and violation data. A violation quotes what
+// the user typed; Regex is what it was read as, and the two only differ for a glob.
 func (p Pattern) Source() string {
 	return p.source
+}
+
+// Regex is the regular expression the pattern compiled to, anchors and case flag included, as the
+// regexp package spells it — `^(?:internal(?:/.*)?)$` for the glob `internal/**` — or the empty
+// string for the zero Pattern.
+//
+// Nothing matches through it: Matches and Capture are the two questions a Pattern answers. It is here
+// for a report, which prints it beside a glob so that a reader who wonders why a pattern selected
+// nothing, or too much, can see exactly how the glob was read instead of guessing at the translation.
+func (p Pattern) Regex() string {
+	if p.regex == nil {
+		return ""
+	}
+	return p.regex.String()
+}
+
+// FromGlob reports whether the pattern was written as a glob — by NewGlobPattern or
+// NewGlobCapturePattern — and was translated before it was compiled. A regular expression and a literal
+// are compiled as written, so their Regex adds nothing a reader could not see in their Source, and a
+// report leaves them out.
+func (p Pattern) FromGlob() bool {
+	return p.glob
 }
 
 // Matches reports whether candidate is described by this pattern, end to end. The zero Pattern
@@ -354,6 +378,17 @@ func compilePattern(source, body string, options *PatternOptions) (Pattern, erro
 		return Pattern{}, fmt.Errorf("%w %q: %w", ErrInvalidPattern, source, err)
 	}
 	return Pattern{source: source, regex: regex}, nil
+}
+
+// globbed marks a pattern that compileCapturePattern or compilePattern built out of a glob, and hands
+// an error through untouched. It is the one place the mark is set, beside the two constructors that are
+// the only doors into glob syntax.
+func globbed(pattern Pattern, err error) (Pattern, error) {
+	if err != nil {
+		return Pattern{}, err
+	}
+	pattern.glob = true
+	return pattern, nil
 }
 
 // compileCapturePattern anchors and compiles a regex body that is supposed to name what it matched,
