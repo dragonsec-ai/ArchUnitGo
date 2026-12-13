@@ -88,25 +88,43 @@ func TestAnEmptyMeasurementNamesWhatItFoundNoneOf(t *testing.T) {
 		noun     string
 		patterns []string
 	}{
-		{name: "a class metric over files without a class", noun: "class", patterns: []string{"main.go"},
-			rule: fluentapi.Metrics(locator).WithName("main.go").Count().MethodCount().ShouldBeBelow(10)},
-		{name: "a predicate over files without a class", noun: "class", patterns: []string{"main.go"},
-			rule: fluentapi.Metrics(locator).WithName("main.go").Count().FieldCount().ShouldSatisfy(wide, "be any")},
-		{name: "a file metric over no file", noun: "", patterns: []string{"internal/apis/**"},
-			rule: fluentapi.Metrics(locator).InFolder("internal/apis/**").Count().LinesOfCode().ShouldBeBelow(10)},
-		{name: "a zone over no package", noun: "package", patterns: []string{"internal/apis/**"},
-			rule: fluentapi.Metrics(locator).InFolder("internal/apis/**").Distance().ShouldNotBeInZoneOfPain()},
-		{name: "a class metric whose class pattern has a typo", noun: "class", patterns: []string{"*Servise"},
-			rule: classes.Count().MethodCount().ShouldBeBelow(10)},
-		{name: "a file metric whose class pattern has a typo", noun: "class", patterns: []string{"*Servise"},
-			rule: classes.Count().LinesOfCode().ShouldBeBelow(10)},
-		{name: "a predicate whose class pattern has a typo", noun: "class", patterns: []string{"*Servise"},
-			rule: classes.Count().FieldCount().ShouldSatisfy(wide, "be any")},
-		{name: "a zone whose class pattern has a typo", noun: "class", patterns: []string{"*Servise"},
-			rule: classes.Distance().ShouldNotBeInZoneOfPain()},
-		{name: "a folder with a typo before a class pattern", noun: "", patterns: []string{"internal/apis/**"},
+		{
+			name: "a class metric over files without a class", noun: "class", patterns: []string{"main.go"},
+			rule: fluentapi.Metrics(locator).WithName("main.go").Count().MethodCount().ShouldBeBelow(10),
+		},
+		{
+			name: "a predicate over files without a class", noun: "class", patterns: []string{"main.go"},
+			rule: fluentapi.Metrics(locator).WithName("main.go").Count().FieldCount().ShouldSatisfy(wide, "be any"),
+		},
+		{
+			name: "a file metric over no file", noun: "", patterns: []string{"internal/apis/**"},
+			rule: fluentapi.Metrics(locator).InFolder("internal/apis/**").Count().LinesOfCode().ShouldBeBelow(10),
+		},
+		{
+			name: "a zone over no package", noun: "package", patterns: []string{"internal/apis/**"},
+			rule: fluentapi.Metrics(locator).InFolder("internal/apis/**").Distance().ShouldNotBeInZoneOfPain(),
+		},
+		{
+			name: "a class metric whose class pattern has a typo", noun: "class", patterns: []string{"*Servise"},
+			rule: classes.Count().MethodCount().ShouldBeBelow(10),
+		},
+		{
+			name: "a file metric whose class pattern has a typo", noun: "class", patterns: []string{"*Servise"},
+			rule: classes.Count().LinesOfCode().ShouldBeBelow(10),
+		},
+		{
+			name: "a predicate whose class pattern has a typo", noun: "class", patterns: []string{"*Servise"},
+			rule: classes.Count().FieldCount().ShouldSatisfy(wide, "be any"),
+		},
+		{
+			name: "a zone whose class pattern has a typo", noun: "class", patterns: []string{"*Servise"},
+			rule: classes.Distance().ShouldNotBeInZoneOfPain(),
+		},
+		{
+			name: "a folder with a typo before a class pattern", noun: "", patterns: []string{"internal/apis/**"},
 			rule: fluentapi.Metrics(locator).InFolder("internal/apis/**").ForClassesMatching("*Handler").
-				Count().MethodCount().ShouldBeBelow(10)},
+				Count().MethodCount().ShouldBeBelow(10),
+		},
 	} {
 		t.Run(wanted.name, func(t *testing.T) {
 			violations, err := wanted.rule.Check(nil)
