@@ -62,9 +62,18 @@ type TestingRunner interface {
 //
 //	--- FAIL: TestTheArchitectureHolds (0.62s)
 //	    --- FAIL: TestTheArchitectureHolds/the_api_does_not_touch_the_database (0.59s)
-//	        project files, path without filename matches "internal/api/**", should not, depend on files, path without filename matches "internal/db/**"
-//	        1 violation:
-//	          1. internal/api/handler.go: should not, depend on files, path without filename matches "internal/db/**"; it depends on internal/db/conn.go
+//	        architecture_test.go:12:
+//	            Rule:     project files, path without filename matches "internal/api/**", should not, depend on files, path without filename matches "internal/db/**"
+//	            Compiled: "internal/api/**" = /^(?:internal/api(?:/.*)?)$/
+//	                      "internal/db/**" = /^(?:internal/db(?:/.*)?)$/
+//
+//	            1 violation:
+//	              1. internal/api/handler.go:6:2 → internal/db/conn.go   import "example.com/app/internal/db"
+//	    architecture_test.go:12: Architecture rules record deliberate design decisions, so usually the right fix is to change the code. ...
+//
+// Each rule's report is AssertPasses's, numbered from one, and the closing note AssertPasses ends a report
+// with is printed once, under the whole suite, when at least one rule reported a violation it is true of —
+// not once per rule, where a suite of five failing rules would say it five times.
 //
 // The suite is a map from the name to the rule, and its rules are asserted in the sorted order of their
 // names. A map is what keeps a name and the rule it belongs to together at the call site, and what makes two
@@ -87,17 +96,26 @@ type TestingRunner interface {
 // is asserted beside the suite with its own AssertPasses call.
 func AssertAllPass(t TestingRunner, rules map[string]fluentapi.Checkable, options *AssertOptions) {
 	t.Helper()
+	palette := reportPalette(options.WithDefaults().Message.Palette)
 
 	if len(rules) == 0 {
-		t.Error(options.WithDefaults().Message.Palette.Failure.Paint(noRulesMessage))
+		t.Error(palette.Failure.Paint(noRulesMessage))
 		return
 	}
+	broken := false
 	for _, name := range slices.Sorted(maps.Keys(rules)) {
 		t.Run(name, func(t *testing.T) {
 			// Marked, so that the failure is filed against the user's own AssertAllPass line: the stdlib walks
 			// out of a subtest into the stack that created it, and every frame between the two is a helper.
 			t.Helper()
-			AssertPasses(t, rules[name], options)
+			failure, decisive := judge(rules[name], options, false)
+			if failure != "" {
+				t.Error(failure)
+			}
+			broken = broken || decisive
 		})
+	}
+	if broken {
+		t.Error(palette.Hint.Paint(closingNote))
 	}
 }

@@ -1,6 +1,7 @@
 package fluentapi
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/LukasNiessen/ArchUnitGo/common/assertion"
@@ -141,6 +142,9 @@ type filesRule struct {
 	scope FilesBuilder
 	// mood is the flag, and the only difference between the two builders above.
 	mood assertion.Mood
+	// reason is why the rule exists, as Because was given it and trimmed, or empty when it was not given.
+	// It is not part of the sentence: a report prints it on a line of its own, under the rule.
+	reason string
 }
 
 // String renders the scope and then the mood, joined as the sentence the user typed. It is the two
@@ -170,4 +174,24 @@ func (r filesRule) render(stages ...string) string {
 // predicate has a second population, its object, and names that one itself.
 func (r filesRule) selection(matched int) kernel.EmptyTestPopulation {
 	return kernel.EmptyTestPopulation{Subject: "files", Matched: matched, Selectors: r.scope.selectors}
+}
+
+// because is Because for every terminal of this module: the rule with the reason on it, trimmed, or the
+// rule rejected when the reason is blank. The terminals keep their rule in this one value, so a reason
+// given anywhere in a chain survives every verb chained after it.
+func (r filesRule) because(reason string) filesRule {
+	explained := r
+	trimmed, given := kernel.Reason(reason)
+	if !given {
+		explained.scope = r.scope.rejecting("because", reason, kernel.ErrBlankReason)
+		return explained
+	}
+	explained.reason = trimmed
+	return explained
+}
+
+// explanation is the Explanation of a rule of this module: its reason, and the patterns of its scope and
+// then of whatever its predicate is checked against, in the order the sentence names them.
+func (r filesRule) explanation(objects ...matching.Filter) kernel.Explanation {
+	return kernel.Explain(r.reason, append(slices.Clone(r.scope.selectors), objects...)...)
 }

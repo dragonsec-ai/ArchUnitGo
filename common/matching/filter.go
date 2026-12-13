@@ -59,6 +59,17 @@ func (f Filter) Target() MatchTarget {
 	return f.target
 }
 
+// Patterns are every pattern this filter was compiled from: its own first, then those of its
+// exclusions, in the order they were written. It is what a report reads to show how a selector's
+// globs were translated, and an exclusion is as much a pattern the user typed as the one it qualifies.
+func (f Filter) Patterns() []Pattern {
+	patterns := []Pattern{f.pattern}
+	for _, exclusion := range f.exclusions {
+		patterns = append(patterns, exclusion.Patterns()...)
+	}
+	return patterns
+}
+
 // Excluding returns a filter that rejects any identifier matching one of patterns, whatever the
 // main pattern says. Exclusions are matched against the same target as the main pattern, so a
 // filename filter excludes filenames.

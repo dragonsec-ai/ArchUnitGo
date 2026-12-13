@@ -113,6 +113,10 @@ type LayersBuilder struct {
 	// fluent method has nowhere to put an error, and failing at the end of the chain is what lets the
 	// chain read as a sentence.
 	err error
+	// reason is why the policy exists, as Because was given it and trimmed, or empty when it was not given.
+	// It lives here rather than on the condition so that a clause chained after it keeps it: WhereLayer is
+	// asked of the policy, and hands back a stage built on it.
+	reason string
 }
 
 // ProjectLayers is the entry point of every named-layer policy: `project layers`.
@@ -185,6 +189,34 @@ func (b LayersBuilder) String() string {
 	return strings.Join(b.stages(), ", ") + b.rejected()
 }
 
+// Because records why the policy exists, and hands back the policy with the reason on it for the line a
+// failure prints under its sentence:
+//
+//	Because("the domain is the one layer every other may lean on")
+//
+// It can be given before the first clause, as here, or on the condition a clause returns — the reason
+// belongs to the whole policy either way, and every clause and layer chained after it keeps it. The reason
+// is trimmed, and a later Because replaces it. A blank reason is rejected: Check returns the UserError
+// wrapping common/fluentapi.ErrBlankReason.
+func (b LayersBuilder) Because(reason string) LayersBuilder {
+	trimmed, given := kernel.Reason(reason)
+	if !given {
+		return b.rejecting("because", reason, kernel.ErrBlankReason)
+	}
+	explained := b
+	explained.reason = trimmed
+	return explained
+}
+
+// explanation is the policy's reason and the patterns of its layers, in the order they were declared.
+func (b LayersBuilder) explanation() kernel.Explanation {
+	var selectors []matching.Filter
+	for _, layer := range b.layers {
+		selectors = append(selectors, layer.Selectors()...)
+	}
+	return kernel.Explain(b.reason, selectors...)
+}
+
 // resolve is the SOURCE-and-EXTRACT-plus-declaration half of a layer policy, in one call: the graph the
 // policy is to be judged against, and the files of each declared layer.
 //
@@ -238,6 +270,7 @@ func (b LayersBuilder) populations(membership map[string][]string) []kernel.Empt
 			Subject:   `files in layer "` + layer.Name() + `"`,
 			Matched:   len(membership[layer.Name()]),
 			Selectors: layer.Selectors(),
+			Group:     `layer "` + layer.Name() + `"`,
 		})
 	}
 	return populations

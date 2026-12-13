@@ -2,6 +2,7 @@ package assertion
 
 import (
 	kernel "github.com/LukasNiessen/ArchUnitGo/common/assertion"
+	"github.com/LukasNiessen/ArchUnitGo/common/extraction"
 	"github.com/LukasNiessen/ArchUnitGo/common/matching"
 	kernelprojection "github.com/LukasNiessen/ArchUnitGo/common/projection"
 )
@@ -39,9 +40,11 @@ func GatherDependencyViolations(
 	mood kernel.Mood,
 ) []kernel.Violation {
 	found := make(map[string][]string, len(files))
+	written := make(map[string][]extraction.Edge, len(files))
 	for _, dependency := range dependencies {
 		source := dependency.SourceLabel()
 		found[source] = append(found[source], dependency.TargetLabel())
+		written[source] = append(written[source], dependency.CumulatedEdges()...)
 	}
 
 	violations := make([]kernel.Violation, 0, len(files))
@@ -49,7 +52,9 @@ func GatherDependencyViolations(
 		if mood.Holds(len(found[file]) > 0) {
 			continue
 		}
-		violations = append(violations, NewDependencyViolation(file, required, found[file], mood))
+		violation := NewDependencyViolation(file, required, found[file], mood)
+		violation.Edges = extraction.NewGraph(written[file]...)
+		violations = append(violations, violation)
 	}
 	return violations
 }

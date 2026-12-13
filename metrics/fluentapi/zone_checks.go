@@ -8,6 +8,7 @@ import (
 	"github.com/LukasNiessen/ArchUnitGo/common/logging"
 	metricsassertion "github.com/LukasNiessen/ArchUnitGo/metrics/assertion"
 	"github.com/LukasNiessen/ArchUnitGo/metrics/calculation"
+	"github.com/LukasNiessen/ArchUnitGo/metrics/projection"
 )
 
 // MetricsZoneCondition is the terminal of a rule about where a project's packages sit in the abstractness/
@@ -91,13 +92,13 @@ func (b MetricsDistanceBuilder) ShouldNotBeInZoneOfUselessness() MetricsZoneCond
 // closed — and never a failing rule. When it is non-nil the violations say nothing.
 func (c MetricsZoneCondition) Check(options *kernel.CheckOptions) ([]assertion.Violation, error) {
 	return options.LoggedCheck(c, func(log *logging.Logger) ([]assertion.Violation, error) {
-		subjects, err := c.scope.resolveLogged(options, log)
+		subjects, selectedFiles, err := c.scope.resolveLogged(options, log)
 		if err != nil {
 			return nil, err
 		}
 		log.LogProgress("selected components", len(subjects.Components))
 
-		if empty := options.GatherEmptyTestViolations(c.population(len(subjects.Components))); len(empty) > 0 {
+		if empty := options.GatherEmptyTestViolations(c.population(subjects, selectedFiles)); len(empty) > 0 {
 			// A rule with no subject is reported instead of being judged: no package selected means no package
 			// in a zone, so every such rule would otherwise pass forever.
 			return empty, nil
@@ -116,9 +117,41 @@ func (c MetricsZoneCondition) String() string {
 
 // population is the one population this rule selected, as the empty-test guard is asked about it. The subject is
 // `components` and not `files`: a scope selecting a file whose folder holds nothing else still selects a
-// package, so what a reader has to be told is the vocabulary the rule judged in.
-func (c MetricsZoneCondition) population(matched int) kernel.EmptyTestPopulation {
-	return kernel.EmptyTestPopulation{Subject: "components", Matched: matched, Selectors: c.scope.selectors}
+// package, so what a reader has to be told is the vocabulary the rule judged in — and the noun a report names
+// the empty selection with is `package`, which is what a component is in Go, selected by the folder, path and
+// name verbs. When those did select files and the class verbs selected no class in them, the classes are what
+// came back empty, and they are what the report names.
+func (c MetricsZoneCondition) population(subjects projection.Subjects, selectedFiles int) kernel.EmptyTestPopulation {
+	population := kernel.EmptyTestPopulation{
+		Subject:   "components",
+		Matched:   len(subjects.Components),
+		Selectors: c.scope.fileSelectors(),
+		Noun:      "package",
+	}
+	if classSelectors := c.scope.classSelectors(); selectedFiles > 0 && len(classSelectors) > 0 &&
+		len(subjects.Classes) == 0 {
+		population.Noun, population.Selectors = "class", classSelectors
+	}
+	return population
+}
+
+// Because records why the rule exists, and hands back the rule with the reason on it for the line a
+// failure prints under the rule's sentence:
+//
+//	Because("the packages everything leans on stay abstract enough to change")
+//
+// The reason is trimmed, and a later Because replaces it. A blank reason is rejected: Check returns the
+// UserError wrapping common/fluentapi.ErrBlankReason.
+func (c MetricsZoneCondition) Because(reason string) MetricsZoneCondition {
+	explained := c
+	explained.scope = c.scope.because(reason)
+	return explained
+}
+
+// Explanation is the rule's reason and the patterns its scope verbs were written with, for the header of its
+// failure.
+func (c MetricsZoneCondition) Explanation() kernel.Explanation {
+	return c.scope.explanation()
 }
 
 // forbidding is both zone verbs: the scope they were asked of, and the region the verb named. The mood is not

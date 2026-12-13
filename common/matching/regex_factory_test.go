@@ -907,3 +907,57 @@ func mustGlobCapture(t *testing.T, glob string, options *PatternOptions) Pattern
 	}
 	return pattern
 }
+
+func TestAPatternSaysWhetherItWasAGlobAndWhatItCompiledTo(t *testing.T) {
+	compile := func(build func(string, *PatternOptions) (Pattern, error), source string, options *PatternOptions) Pattern {
+		t.Helper()
+		pattern, err := build(source, options)
+		if err != nil {
+			t.Fatalf("compiling %q: %v", source, err)
+		}
+		return pattern
+	}
+	insensitive := &PatternOptions{CaseInsensitive: true}
+
+	for _, tt := range []struct {
+		name     string
+		pattern  Pattern
+		fromGlob bool
+		regex    string
+	}{
+		{name: "glob", pattern: compile(NewGlobPattern, "internal/**", nil), fromGlob: true, regex: `^(?:internal(?:/.*)?)$`},
+		{name: "case-insensitive glob", pattern: compile(NewGlobPattern, "ui/**", insensitive), fromGlob: true, regex: `(?i)^(?:ui(?:/.*)?)$`},
+		{name: "capture glob", pattern: compile(NewGlobCapturePattern, "internal/(**)/**", nil), fromGlob: true, regex: `^(?:internal/(.*?)(?:/.*?)?)$`},
+		{name: "regular expression", pattern: compile(NewRegexPattern, "internal/.*", nil), regex: `^(?:internal/.*)$`},
+		{name: "capturing regular expression", pattern: compile(NewRegexCapturePattern, "internal/([^/]+)/.*", nil), regex: `^(?:internal/([^/]+)/.*)$`},
+		{name: "literal", pattern: compile(NewLiteralPattern, "api/a.go", nil), regex: `^(?:api/a\.go)$`},
+		{name: "zero pattern", pattern: Pattern{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.pattern.FromGlob(); got != tt.fromGlob {
+				t.Errorf("FromGlob() = %t, want %t", got, tt.fromGlob)
+			}
+			if got := tt.pattern.Regex(); got != tt.regex {
+				t.Errorf("Regex() = %q, want %q", got, tt.regex)
+			}
+		})
+	}
+}
+
+func TestTheFactorySyntaxDecidesWhetherAPatternCameFromAGlob(t *testing.T) {
+	globs := NewRegexFactory(nil)
+	regexes := NewRegexFactory(&RegexFactoryOptions{Syntax: SyntaxRegex})
+
+	if pattern, err := globs.Compile("api/**"); err != nil || !pattern.FromGlob() {
+		t.Errorf("a glob factory's pattern: FromGlob() = %t, %v; want true", pattern.FromGlob(), err)
+	}
+	if pattern, err := globs.CapturePattern("(*)/**"); err != nil || !pattern.FromGlob() {
+		t.Errorf("a glob factory's capture pattern: FromGlob() = %t, %v; want true", pattern.FromGlob(), err)
+	}
+	if pattern, err := regexes.Compile("api/.*"); err != nil || pattern.FromGlob() {
+		t.Errorf("a regex factory's pattern: FromGlob() = %t, %v; want false", pattern.FromGlob(), err)
+	}
+	if filter, err := globs.ExactFileMatcher("api/a.go"); err != nil || filter.Pattern().FromGlob() {
+		t.Errorf("an exact file matcher's pattern: FromGlob() = %t, %v; want false", filter.Pattern().FromGlob(), err)
+	}
+}

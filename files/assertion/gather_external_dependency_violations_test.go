@@ -44,6 +44,15 @@ func TestGatherExternalDependencyViolationsOfTheNegatedMoodReportsTheFilesThatDe
 	if !slices.Equal(violation.Modules, want) {
 		t.Errorf("the violation carries %v, want every module it was broken by: %v", violation.Modules, want)
 	}
+	// And the extracted edges behind them, which is where a report reads the import each was written as.
+	written := extraction.NewGraph(
+		extraction.NewEdge("internal/db/conn.go", "gorm.io/gorm", true, extraction.ImportKindPlain),
+		extraction.NewEdge("internal/db/conn.go", "gorm.io/gorm/clause", true, extraction.ImportKindPlain),
+	)
+	if !slices.Equal(violation.Edges, written) {
+		t.Errorf("the violation carries the edges %v, want the ones its modules were projected from: %v",
+			violation.Edges, written)
+	}
 	if len(violation.Required) != 1 || violation.Required[0].Pattern().Source() != "gorm.io/**" {
 		t.Errorf("the violation carries %v, want the object selectors passed through untouched", violation.Required)
 	}

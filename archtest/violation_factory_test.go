@@ -18,11 +18,13 @@ import (
 	slicesassertion "github.com/LukasNiessen/ArchUnitGo/slices/assertion"
 )
 
-// theEmptyTestHint is the note a report adds to a rule that selected nothing, written out here rather than
-// read from the package: the wording is the deliverable, so a test that took it from the code it tests
-// would agree with any rewording of it.
-const theEmptyTestHint = "an empty rule would hold forever, so selecting nothing is a violation rather " +
-	"than a pass (AllowEmptyTests opts out)"
+// whyEmptyFilesFail is what a report says under the first line of an empty test whose selection is made of
+// files, written out here rather than read from the package: the wording is the deliverable — the same in
+// every ArchUnit port — so a test that took it from the code it tests would agree with any rewording of it.
+const whyEmptyFilesFail = "\nThis check is deliberate: a rule that selects no files always passes and protects nothing." +
+	"\nUsually the pattern has a typo, or the files were moved or renamed." +
+	"\nIf the selection is meant to be empty, or you have another clear reason, " +
+	"you can turn this check off with archunit.CheckOptions{AllowEmptyTests: true}."
 
 func TestEveryViolationTheLibraryReportsIsPhrasedFromItsOwnData(t *testing.T) {
 	// The whole message policy of the library, pinned one violation at a time: the subject that disagreed
@@ -60,16 +62,33 @@ func TestEveryViolationTheLibraryReportsIsPhrasedFromItsOwnData(t *testing.T) {
 		},
 		{
 			name: "a dependency a file should not have and does",
+			violation: written(filesassertion.NewDependencyViolation(
+				"internal/api/handler.go",
+				[]matching.Filter{folderMatcher(t, "internal/db/**")},
+				[]string{"internal/db/tx.go", "internal/db/conn.go", "internal/db/cache/lru.go"},
+				kernel.ShouldNot,
+			),
+				at(extraction.NewEdge("internal/api/handler.go", "internal/db/tx.go", false), 9, 2, `import "example.com/app/internal/db"`),
+				at(extraction.NewEdge("internal/api/handler.go", "internal/db/cache/lru.go", false), 7, 2, `import lru "example.com/app/internal/db/cache"`),
+				at(extraction.NewEdge("internal/api/handler.go", "internal/db/conn.go", false), 9, 2, `import "example.com/app/internal/db"`),
+			),
+			// One line per import the file wrote, down the file, with every file one import reached on its
+			// line: a Go import names a package, and there is one import to delete, not one per file. The
+			// rule it broke is not repeated, because the header above the list says it.
+			message: "internal/api/handler.go:7:2 → internal/db/cache/lru.go   import lru \"example.com/app/internal/db/cache\"\n" +
+				"internal/api/handler.go:9:2 → internal/db/conn.go, internal/db/tx.go   import \"example.com/app/internal/db\"",
+		},
+		{
+			name: "a dependency a file should not have, built by hand without its imports",
 			violation: filesassertion.NewDependencyViolation(
 				"internal/api/handler.go",
 				[]matching.Filter{folderMatcher(t, "internal/db/**")},
 				[]string{"internal/db/tx.go", "internal/db/conn.go"},
 				kernel.ShouldNot,
 			),
-			// The dependencies sorted, as the violation itself sorted them, so that a report of a
-			// hand-built violation reads like one of a projected graph.
-			message: `internal/api/handler.go: should not, depend on files, path without filename matches "internal/db/**"; ` +
-				`it depends on internal/db/conn.go, internal/db/tx.go`,
+			// The dependencies sorted, as the violation itself sorted them, and no position, because nothing
+			// says where they were written: a position made up for them would send a reader to the wrong line.
+			message: "internal/api/handler.go → internal/db/conn.go, internal/db/tx.go",
 		},
 		{
 			name: "a dependency a file should have and has on none of them",
@@ -89,20 +108,33 @@ func TestEveryViolationTheLibraryReportsIsPhrasedFromItsOwnData(t *testing.T) {
 			violation: filesassertion.NewDependencyViolation(
 				"internal/api/handler.go", nil, []string{"internal/db/conn.go"}, kernel.ShouldNot,
 			),
-			message: `internal/api/handler.go: should not, depend on files; it depends on internal/db/conn.go`,
+			message: "internal/api/handler.go → internal/db/conn.go",
 		},
 		{
 			name: "an external module a file should not depend on and does",
+			violation: writtenExternal(filesassertion.NewExternalDependencyViolation(
+				"internal/domain/order.go",
+				[]matching.Filter{pathMatcher(t, "*.*/**")},
+				[]string{"gorm.io/gorm", "github.com/gin-gonic/gin"},
+				kernel.ShouldNot,
+			),
+				at(extraction.NewEdge("internal/domain/order.go", "gorm.io/gorm", true), 6, 2, `import "gorm.io/gorm"`),
+				at(extraction.NewEdge("internal/domain/order.go", "github.com/gin-gonic/gin", true), 5, 2, `import "github.com/gin-gonic/gin"`),
+			),
+			// Each import on its own line, down the file, and each import path spelled as the file wrote it:
+			// a package of a module, not the module it was published as.
+			message: "internal/domain/order.go:5:2 → github.com/gin-gonic/gin   import \"github.com/gin-gonic/gin\"\n" +
+				"internal/domain/order.go:6:2 → gorm.io/gorm   import \"gorm.io/gorm\"",
+		},
+		{
+			name: "an external module a file should not depend on, built by hand without its imports",
 			violation: filesassertion.NewExternalDependencyViolation(
 				"internal/domain/order.go",
 				[]matching.Filter{pathMatcher(t, "*.*/**")},
 				[]string{"gorm.io/gorm", "github.com/gin-gonic/gin"},
 				kernel.ShouldNot,
 			),
-			// The import paths sorted, as the violation itself sorted them, and each spelled as the file wrote
-			// it: a package of a module, not the module it was published as.
-			message: `internal/domain/order.go: should not, depend on external modules, path matches "*.*/**"; ` +
-				`it depends on github.com/gin-gonic/gin, gorm.io/gorm`,
+			message: "internal/domain/order.go → github.com/gin-gonic/gin, gorm.io/gorm",
 		},
 		{
 			name: "several external modules any one of which would do, and none of them does",
@@ -125,37 +157,90 @@ func TestEveryViolationTheLibraryReportsIsPhrasedFromItsOwnData(t *testing.T) {
 			),
 			// The standard library is external too, because what leaves the project was decided in extraction
 			// and this layer does not re-decide it.
-			message: `internal/domain/order.go: should not, depend on external modules; it depends on net/http`,
+			message: "internal/domain/order.go → net/http",
 		},
 		{
 			name:      "a rule that selected nothing",
 			violation: kernel.NewEmptyTestViolation("files", folderMatcher(t, "internal/renamed/**")),
-			message:   `no files matched: path without filename matches "internal/renamed/**"; ` + theEmptyTestHint,
+			// The pattern as the user typed it, in the quotes they typed it in, because it is the word they
+			// search their test for — and then why this fails on purpose, what usually caused it, and the
+			// switch, in the words every ArchUnit port uses.
+			message: `Empty test: no file matches "internal/renamed/**" (the files this rule checks), so it checks nothing.` +
+				whyEmptyFilesFail,
 		},
 		{
-			name:      "the object half of a relational rule that selected nothing",
-			violation: kernel.NewEmptyTestViolation("files to depend on", folderMatcher(t, "internal/renamed/**")),
-			message: `no files to depend on matched: path without filename matches "internal/renamed/**"; ` +
-				theEmptyTestHint,
+			name: "the object half of a relational rule that selected nothing",
+			violation: emptyTest(t, kernel.EmptyTestOptions{
+				Subject: "files to depend on", Selectors: []matching.Filter{folderMatcher(t, "internal/renamed/**")},
+				Role: kernel.RoleObject,
+			}),
+			// The side is named, because a relational rule has two patterns and only one of them is stale.
+			message: `Empty test: no file matches "internal/renamed/**" (the dependencies this rule targets), so it checks nothing.` +
+				whyEmptyFilesFail,
+		},
+		{
+			name: "a selection of several selectors, one of them excepting",
+			violation: kernel.NewEmptyTestViolation("files",
+				folderMatcher(t, "internal/**"), excepting(t, filenameMatcher(t, "*.go"), "*_gen.go", "*_mock.go")),
+			// Joined with `and`, as the selectors are combined, and each `except` after the pattern it took
+			// files back out of.
+			message: `Empty test: no file matches "internal/**" and "*.go" except "*_gen.go", "*_mock.go" ` +
+				`(the files this rule checks), so it checks nothing.` + whyEmptyFilesFail,
+		},
+		{
+			name: "one group of several that came to nothing",
+			violation: emptyTest(t, kernel.EmptyTestOptions{
+				Subject: `files in layer "db"`, Selectors: []matching.Filter{folderMatcher(t, "internal/db/**")},
+				Group: `layer "db"`,
+			}),
+			message: `Empty test: no file matches "internal/db/**" for layer "db" (the files this rule checks), so it checks nothing.` +
+				whyEmptyFilesFail,
+		},
+		{
+			name:      "a selection of classes",
+			violation: kernel.NewEmptyTestViolation("measurements", classnameMatcher(t, "*Service")),
+			// A classname pattern selects classes, and every line that counts them says so.
+			message: `Empty test: no class matches "*Service" (the classes this rule checks), so it checks nothing.` +
+				"\nThis check is deliberate: a rule that selects no classes always passes and protects nothing." +
+				"\nUsually the pattern has a typo, or the classes were moved or renamed." +
+				"\nIf the selection is meant to be empty, or you have another clear reason, " +
+				"you can turn this check off with archunit.CheckOptions{AllowEmptyTests: true}.",
+		},
+		{
+			name: "a selection the rule names itself",
+			violation: emptyTest(t, kernel.EmptyTestOptions{
+				Subject: "components", Selectors: []matching.Filter{folderMatcher(t, "internal/**")}, Noun: "package",
+			}),
+			message: `Empty test: no package matches "internal/**" (the packages this rule checks), so it checks nothing.` +
+				"\nThis check is deliberate: a rule that selects no packages always passes and protects nothing." +
+				"\nUsually the pattern has a typo, or the packages were moved or renamed." +
+				"\nIf the selection is meant to be empty, or you have another clear reason, " +
+				"you can turn this check off with archunit.CheckOptions{AllowEmptyTests: true}.",
 		},
 		{
 			name:      "a rule that selected nothing and says nothing about what",
 			violation: kernel.NewEmptyTestViolation(""),
-			message:   "nothing matched; " + theEmptyTestHint,
+			message:   "Empty test: this rule found no files to check, so it checks nothing." + whyEmptyFilesFail,
 		},
 		{
-			name:      "a cycle between two files",
-			violation: filesassertion.NewCycleViolation(cycle(t, "internal/api/handler.go", "internal/db/conn.go")),
-			message: "internal/api/handler.go: should, have no cycles; it depends on itself through " +
-				"internal/api/handler.go -> internal/db/conn.go -> internal/api/handler.go",
+			name: "a cycle between two files",
+			violation: filesassertion.NewCycleViolation(writtenCycle(t,
+				at(extraction.NewEdge("internal/api/handler.go", "internal/db/conn.go", false), 5, 2, `import "example.com/app/internal/db"`),
+				at(extraction.NewEdge("internal/db/conn.go", "internal/api/handler.go", false), 4, 8, `import api "example.com/app/internal/api"`),
+			)),
+			// One line per step, in the order the cycle runs, each the import that made it: any one of them
+			// is a place to break the cycle.
+			message: "internal/api/handler.go:5:2 → internal/db/conn.go   import \"example.com/app/internal/db\"\n" +
+				"internal/db/conn.go:4:8 → internal/api/handler.go   import api \"example.com/app/internal/api\"",
 		},
 		{
-			name: "a cycle between three files",
+			name: "a cycle between three files, built by hand without its imports",
 			violation: filesassertion.NewCycleViolation(
 				cycle(t, "internal/api/handler.go", "internal/db/conn.go", "internal/db/query.go"),
 			),
-			message: "internal/api/handler.go: should, have no cycles; it depends on itself through " +
-				"internal/api/handler.go -> internal/db/conn.go -> internal/db/query.go -> internal/api/handler.go",
+			message: "internal/api/handler.go → internal/db/conn.go\n" +
+				"internal/db/conn.go → internal/db/query.go\n" +
+				"internal/db/query.go → internal/api/handler.go",
 		},
 		{
 			// Not something the enumeration can produce, and a report of it still names no file that is
@@ -173,8 +258,20 @@ func TestEveryViolationTheLibraryReportsIsPhrasedFromItsOwnData(t *testing.T) {
 			// The mood is `may not` rather than `should not`: a layer policy is the one family whose user
 			// spells the mood as part of the predicate. The pair of layers is the offense and the files are
 			// where to look, in that order.
-			message: `layer "db": may not depend on layers "api"; ` +
-				"it depends on api through internal/db/conn.go -> internal/api/router.go",
+			message: `layer "db": may not depend on layers "api"; it depends on api` +
+				"\ninternal/db/conn.go → internal/api/router.go",
+		},
+		{
+			name: "a layer that may not depend on another, with the imports that made it",
+			violation: layersassertion.NewDependencyViolation(
+				layersassertion.NewClause("db", []string{"api"}, kernel.ShouldNot), "api",
+				at(extraction.NewEdge("internal/db/conn.go", "internal/api/router.go", false), 6, 2, `import "example.com/app/internal/api"`),
+				at(extraction.NewEdge("internal/db/conn.go", "internal/api/handler.go", false), 6, 2, `import "example.com/app/internal/api"`),
+				at(extraction.NewEdge("internal/db/audit.go", "internal/api/router.go", false), 3, 8, `import "example.com/app/internal/api"`),
+			),
+			message: `layer "db": may not depend on layers "api"; it depends on api` +
+				"\ninternal/db/audit.go:3:8 → internal/api/router.go   import \"example.com/app/internal/api\"" +
+				"\ninternal/db/conn.go:6:2 → internal/api/handler.go, internal/api/router.go   import \"example.com/app/internal/api\"",
 		},
 		{
 			name: "a layer that depends on one an allowlist did not name",
@@ -186,9 +283,9 @@ func TestEveryViolationTheLibraryReportsIsPhrasedFromItsOwnData(t *testing.T) {
 			// Every layer the clause named, in the order the user typed them, because any of them may be the
 			// one they meant to write differently — and every file dependency, because a layer policy fails
 			// per pair of layers and all of them have to be unpicked.
-			message: `layer "api": may only depend on layers "domain", "db"; it depends on transport through ` +
-				"internal/api/handler.go -> internal/transport/http.go, " +
-				"internal/api/router.go -> internal/transport/http.go",
+			message: `layer "api": may only depend on layers "domain", "db"; it depends on transport` +
+				"\ninternal/api/handler.go → internal/transport/http.go" +
+				"\ninternal/api/router.go → internal/transport/http.go",
 		},
 		{
 			name: "a sealed layer that depends on another at all",
@@ -198,8 +295,8 @@ func TestEveryViolationTheLibraryReportsIsPhrasedFromItsOwnData(t *testing.T) {
 			),
 			// `may only depend on layers` with nothing named reads as `no layers`, which is the one reading of
 			// the empty list that is still English.
-			message: `layer "domain": may only depend on no layers; it depends on db through ` +
-				"internal/domain/order.go -> internal/db/conn.go",
+			message: `layer "domain": may only depend on no layers; it depends on db` +
+				"\ninternal/domain/order.go → internal/db/conn.go",
 		},
 		{
 			// A violation built by hand may carry no dependency, and a report of it then names the pair of
@@ -308,8 +405,16 @@ func TestEveryViolationTheLibraryReportsIsPhrasedFromItsOwnData(t *testing.T) {
 			// The subject is the depending slice and the requirement names the other one, so the sentence is
 			// the rule without the end the subject already gave. The files are where to look, as they are for
 			// every family whose subject is a group rather than a file.
-			message: `slice "api": should not, contain dependency "db"; ` +
-				"it depends on db through internal/api/handler.go -> internal/db/conn.go",
+			message: `slice "api": should not, contain dependency "db"; it depends on db` +
+				"\ninternal/api/handler.go → internal/db/conn.go",
+		},
+		{
+			name: "a slice that should not depend on another and does, with the import that made it",
+			violation: slicesassertion.NewDependencyViolation("api", "db", kernel.ShouldNot,
+				at(extraction.NewEdge("internal/api/handler.go", "internal/db/conn.go", false), 5, 2, `import "example.com/app/internal/db"`),
+			),
+			message: `slice "api": should not, contain dependency "db"; it depends on db` +
+				"\ninternal/api/handler.go:5:2 → internal/db/conn.go   import \"example.com/app/internal/db\"",
 		},
 		{
 			name:      "a slice that should depend on another and does not",
@@ -326,8 +431,8 @@ func TestEveryViolationTheLibraryReportsIsPhrasedFromItsOwnData(t *testing.T) {
 			// The finding a diagram is drawn for, and the words say what to do about it: the arrow is missing
 			// from the drawing, and the files are what a reader decides between drawing it and deleting the
 			// import by. The requirement is spelled out because `adhere to diagram` has one mood.
-			message: `slice "api": should, adhere to diagram; ` +
-				"it depends on db, which the diagram does not draw through internal/api/handler.go -> internal/db/conn.go",
+			message: `slice "api": should, adhere to diagram; it depends on db, which the diagram does not draw` +
+				"\ninternal/api/handler.go → internal/db/conn.go",
 		},
 		{
 			name:      "a slice the diagram of the project does not declare",
@@ -411,24 +516,46 @@ func TestAViolationTheFactoryHasNotBeenTaughtStillReportsWhatItCan(t *testing.T)
 	}
 }
 
-func TestAViolationThatCannotDescribeItselfSaysWhatIsMissing(t *testing.T) {
-	// The only thing left to report is that the phrasing is outstanding — and naming what has to be taught
-	// is the only reminder a report can give.
-	message := archtest.NewViolationFactory(nil).Message(silentViolation{})
+func TestAViolationThatCannotDescribeItselfIsReportedFieldByField(t *testing.T) {
+	// What is left to report is the violation's own data, field by field, and that the phrasing is
+	// outstanding — naming what has to be taught is the only reminder a report can give.
+	message := archtest.NewViolationFactory(nil).Message(silentViolation{File: "internal/api/handler.go", Line: 12})
 
-	if !strings.HasPrefix(message, "custom-kind: ") {
-		t.Errorf("an unknown violation reads %q, want its kind first", message)
-	}
-	if !strings.Contains(message, "archtest.ViolationFactory") {
-		t.Errorf("an unknown violation reads %q, want it to name what has to be taught", message)
+	want := "custom-kind: {File:internal/api/handler.go Line:12}; " +
+		"archtest.ViolationFactory has not been taught to phrase this kind"
+	if message != want {
+		t.Errorf("an unknown violation reads %q, want %q", message, want)
 	}
 }
 
-func TestAViolationWithNoKindAtAllIsStillReported(t *testing.T) {
+func TestAViolationThatCannotDescribeItselfNeverPrintsAnAddress(t *testing.T) {
+	// A pointer is read for what it points at, and a field that is neither a string, a number nor a bool —
+	// a nil pointer, a slice, a struct — is left out, so the report reads the same in every run and holds
+	// nothing a reader cannot use.
+	extra := 3
+	message := archtest.NewViolationFactory(nil).Message(pointingViolation{
+		File: "a.go", Extra: &extra, Lines: []int{3, 8}, Site: silentViolation{File: "b.go"}, Weight: 0.5,
+		Decisive: true,
+	})
+
+	want := "custom-kind: {File:a.go Extra:3 Weight:0.5 Decisive:true}; " +
+		"archtest.ViolationFactory has not been taught to phrase this kind"
+	if message != want {
+		t.Errorf("an unknown violation holding pointers reads %q, want %q", message, want)
+	}
+	pointed := archtest.NewViolationFactory(nil).Message(&silentViolation{File: "a.go", Line: 7})
+	if !strings.HasPrefix(pointed, "custom-kind: {File:a.go Line:7}; ") {
+		t.Errorf("an unknown violation passed by pointer reads %q, want the fields it points at", pointed)
+	}
+}
+
+func TestAViolationWithNoKindAtAllIsNamedByItsType(t *testing.T) {
+	// A forgotten kind constant still leaves a reader something to search the code for: the type.
 	message := archtest.NewViolationFactory(nil).Message(namelessViolation{})
 
-	if !strings.HasPrefix(message, "unknown: ") {
-		t.Errorf("a violation of no kind reads %q, want it called unknown", message)
+	want := "archtest_test.namelessViolation: {}; archtest.ViolationFactory has not been taught to phrase this kind"
+	if message != want {
+		t.Errorf("a violation of no kind reads %q, want %q", message, want)
 	}
 }
 
@@ -474,48 +601,79 @@ func TestAColoredMessageIsThePlainOneWithTheRolesPainted(t *testing.T) {
 	// Color is decoration and never content: a report read from a terminal and the same report read from a
 	// CI log have to say the same thing, so stripping the escape sequences has to give the plain message
 	// back exactly.
-	violation := filesassertion.NewDependencyViolation(
-		"internal/api/handler.go",
-		[]matching.Filter{folderMatcher(t, "internal/db/**")},
-		[]string{"internal/db/conn.go"},
-		kernel.ShouldNot,
-	)
-	options := &archtest.MessageOptions{Palette: archtest.DefaultPalette()}
-
-	colored := archtest.NewViolationFactory(options).Message(violation)
-	plain := archtest.NewViolationFactory(nil).Message(violation)
-
-	if colored == plain {
-		t.Errorf("the colored message is %q, want it painted", colored)
-	}
-	if stripped := plainText(colored); stripped != plain {
-		t.Errorf("the colored message strips to\n\t%s\nwant\n\t%s", stripped, plain)
-	}
-	// The roles the palette names, each painted in the color it was given: the file to open in cyan, the
-	// rule it broke in yellow, what it actually does in red.
-	for role, painted := range map[string]string{
-		"subject":     "\x1b[36minternal/api/handler.go\x1b[0m",
-		"requirement": "\x1b[33mshould not, depend on files, path without filename matches \"internal/db/**\"\x1b[0m",
-		"finding":     "\x1b[31mit depends on internal/db/conn.go\x1b[0m",
+	for _, violation := range []kernel.Violation{
+		filesassertion.NewNamingViolation("internal/db/conn_test.go", filenameMatcher(t, "*_test.go"), kernel.ShouldNot),
+		written(filesassertion.NewDependencyViolation(
+			"internal/api/handler.go",
+			[]matching.Filter{folderMatcher(t, "internal/db/**")},
+			[]string{"internal/db/conn.go"},
+			kernel.ShouldNot,
+		), at(extraction.NewEdge("internal/api/handler.go", "internal/db/conn.go", false), 5, 2, `import "example.com/app/internal/db"`)),
 	} {
-		if !strings.Contains(colored, painted) {
-			t.Errorf("the colored message does not paint the %s: %q", role, colored)
+		options := &archtest.MessageOptions{Palette: archtest.DefaultPalette()}
+
+		colored := archtest.NewViolationFactory(options).Message(violation)
+		plain := archtest.NewViolationFactory(nil).Message(violation)
+
+		if colored == plain {
+			t.Errorf("the colored message is %q, want it painted", colored)
+		}
+		if stripped := plainText(colored); stripped != plain {
+			t.Errorf("the colored message strips to\n\t%s\nwant\n\t%s", stripped, plain)
 		}
 	}
 }
 
-func TestTheHintOfAnEmptyTestIsPaintedApartFromTheRestOfIt(t *testing.T) {
-	// The note that explains the library rather than the code under it is the quietest thing in the
-	// report, because a reader who already knows it should be able to skip it.
+func TestEveryPartOfAMessageIsPaintedInTheColorOfItsRole(t *testing.T) {
+	// The roles the palette names, each painted in the color it was given: the file to open in cyan, the
+	// rule it broke in yellow, what it actually does in red — and, on an import's line, the position and the
+	// import as written in gray, because the file and what it reached are what a reader scans for.
+	options := &archtest.MessageOptions{Palette: archtest.DefaultPalette()}
+	factory := archtest.NewViolationFactory(options)
+
+	sentence := factory.Message(
+		filesassertion.NewNamingViolation("internal/db/conn_test.go", filenameMatcher(t, "*_test.go"), kernel.ShouldNot))
+	reference := factory.Message(written(filesassertion.NewDependencyViolation(
+		"internal/api/handler.go",
+		[]matching.Filter{folderMatcher(t, "internal/db/**")},
+		[]string{"internal/db/conn.go"},
+		kernel.ShouldNot,
+	), at(extraction.NewEdge("internal/api/handler.go", "internal/db/conn.go", false), 5, 2, `import "example.com/app/internal/db"`)))
+
+	if want := "\x1b[36minternal/db/conn_test.go\x1b[0m: \x1b[33mshould not, filename matches \"*_test.go\"\x1b[0m; " +
+		"\x1b[31mit does\x1b[0m"; sentence != want {
+		t.Errorf("the colored sentence is\n\t%q\nwant\n\t%q", sentence, want)
+	}
+	if want := "\x1b[36minternal/api/handler.go\x1b[0m\x1b[90m:5:2\x1b[0m → \x1b[31minternal/db/conn.go\x1b[0m   " +
+		"\x1b[90mimport \"example.com/app/internal/db\"\x1b[0m"; reference != want {
+		t.Errorf("the colored import is\n\t%q\nwant\n\t%q", reference, want)
+	}
+}
+
+func TestTheExplanationOfAnEmptyTestIsPaintedApartFromThePatterns(t *testing.T) {
+	// The line naming the patterns is the one to act on, so it is painted as the requirement; the lines
+	// that explain the library rather than the code under it are the quietest thing in the report, one
+	// line at a time, because a reader who already knows them should be able to skip them.
 	violation := kernel.NewEmptyTestViolation("files", folderMatcher(t, "internal/renamed/**"))
 	options := &archtest.MessageOptions{Palette: archtest.DefaultPalette()}
 
 	colored := archtest.NewViolationFactory(options).Message(violation)
 
-	if !strings.Contains(colored, "\x1b[90m"+theEmptyTestHint+"\x1b[0m") {
-		t.Errorf("the empty-test message is %q, want the hint painted in the hint color", colored)
+	lines := strings.Split(colored, "\n")
+	if len(lines) != 4 {
+		t.Fatalf("the empty-test message is %q, want four lines", colored)
 	}
-	if plainText(colored) != `no files matched: path without filename matches "internal/renamed/**"; `+theEmptyTestHint {
+	if !strings.HasPrefix(lines[0], "\x1b[33mEmpty test: ") || !strings.HasSuffix(lines[0], "\x1b[0m") {
+		t.Errorf("the first line is %q, want it painted in the requirement color", lines[0])
+	}
+	for _, line := range lines[1:] {
+		if !strings.HasPrefix(line, "\x1b[90m") || !strings.HasSuffix(line, "\x1b[0m") {
+			t.Errorf("the line %q is not painted in the hint color", line)
+		}
+	}
+	want := `Empty test: no file matches "internal/renamed/**" (the files this rule checks), so it checks nothing.` +
+		whyEmptyFilesFail
+	if plainText(colored) != want {
 		t.Errorf("the empty-test message strips to %q, want the plain one", plainText(colored))
 	}
 }
@@ -533,10 +691,29 @@ func (describedViolation) String() string {
 }
 
 // silentViolation is the same, without even that: the least a Violation can be, which is what the interface
-// actually requires.
-type silentViolation struct{}
+// actually requires, and some data of its own.
+type silentViolation struct {
+	File string
+	Line int
+}
 
 func (silentViolation) Kind() kernel.ViolationKind {
+	return "custom-kind"
+}
+
+// pointingViolation is a violation of a family this layer has not been taught that holds more than strings
+// and numbers: a pointer to one, a pointer to nothing, and data a phrasing would have to be written for.
+type pointingViolation struct {
+	File     string
+	Extra    *int
+	Missing  *string
+	Lines    []int
+	Site     silentViolation
+	Weight   float64
+	Decisive bool
+}
+
+func (pointingViolation) Kind() kernel.ViolationKind {
 	return "custom-kind"
 }
 
@@ -570,6 +747,61 @@ func folderMatcher(t *testing.T, pattern string) matching.Filter {
 	return selector
 }
 
+func classnameMatcher(t *testing.T, pattern string) matching.Filter {
+	t.Helper()
+
+	selector, err := matching.NewRegexFactory(nil).ClassnameMatcher(pattern)
+	if err != nil {
+		t.Fatalf("compiling the classname pattern %q failed: %v", pattern, err)
+	}
+	return selector
+}
+
+// excepting is a selector with these patterns taken back out of it, the way `except` qualifies the selector
+// in front of it.
+func excepting(t *testing.T, selector matching.Filter, patterns ...string) matching.Filter {
+	t.Helper()
+
+	excepted, err := matching.Excepting([]matching.Filter{selector}, matching.NewRegexFactory(nil), patterns, nil)
+	if err != nil {
+		t.Fatalf("excepting %q failed: %v", patterns, err)
+	}
+	return excepted[0]
+}
+
+// emptyTest is the violation the empty-test guard reports for a selection described by these options.
+func emptyTest(t *testing.T, options kernel.EmptyTestOptions) kernel.EmptyTestViolation {
+	t.Helper()
+
+	violations := kernel.GatherEmptyTestViolations(0, &options)
+	violation, ok := violations[0].(kernel.EmptyTestViolation)
+	if len(violations) != 1 || !ok {
+		t.Fatalf("the empty-test guard reported %v, want one empty test", violations)
+	}
+	return violation
+}
+
+// at is an edge as extraction finds one: written at this line and column of its source, as this import.
+func at(edge extraction.Edge, line, column int, specifier string) extraction.Edge {
+	edge.Line, edge.Column, edge.Specifier = line, column, specifier
+	return edge
+}
+
+// written is a file dependency violation carrying the imports it was broken by, as the gather function
+// builds one.
+func written(violation filesassertion.DependencyViolation, edges ...extraction.Edge) filesassertion.DependencyViolation {
+	violation.Edges = extraction.NewGraph(edges...)
+	return violation
+}
+
+// writtenExternal is written for the external modules a file depends on.
+func writtenExternal(
+	violation filesassertion.ExternalDependencyViolation, edges ...extraction.Edge,
+) filesassertion.ExternalDependencyViolation {
+	violation.Edges = extraction.NewGraph(edges...)
+	return violation
+}
+
 func pathMatcher(t *testing.T, pattern string) matching.Filter {
 	t.Helper()
 
@@ -594,6 +826,22 @@ func cycle(t *testing.T, files ...string) cycles.Circuit {
 	circuits, complete := cycles.ProjectCircuits(edges, nil)
 	if !complete || len(circuits) != 1 {
 		t.Fatalf("the fixture %v has %d cycles (complete: %t), want exactly one", files, len(circuits), complete)
+	}
+	return circuits[0]
+}
+
+// writtenCycle is the cycle these extracted edges close, each step projected from the one edge that is its
+// import, the way a projection of files projects them.
+func writtenCycle(t *testing.T, steps ...extraction.Edge) cycles.Circuit {
+	t.Helper()
+
+	edges := make([]projection.ProjectedEdge, 0, len(steps))
+	for _, step := range steps {
+		edges = append(edges, projection.NewProjectedEdge(step.Source, step.Target, step))
+	}
+	circuits, complete := cycles.ProjectCircuits(edges, nil)
+	if !complete || len(circuits) != 1 {
+		t.Fatalf("the fixture %v has %d cycles (complete: %t), want exactly one", steps, len(circuits), complete)
 	}
 	return circuits[0]
 }

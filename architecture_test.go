@@ -56,7 +56,8 @@ import (
 // It is one AssertAllPass call and nothing else, which is what a user's own architecture test should look
 // like too: the rules are values built by a function, the assertion is the library's, and there is no
 // loop, no comparison and no bookkeeping of this test's own for a reader to check before they can trust
-// the result. A rule that does not hold prints the sentence it is and the files that broke it.
+// the result. A rule that does not hold prints the sentence it is, the reason it was given with Because —
+// the comment above it, condensed — and the imports that broke it.
 func TestTheArchitectureOfThisRepositoryHolds(t *testing.T) {
 	t.Cleanup(archunit.ClearGraphCache)
 
@@ -295,7 +296,8 @@ func architectureRulesOfThisRepository() map[string]archunit.Checkable {
 			ShouldNot().
 			DependOnExternalModules().
 			Matching(thirdPartyModules).
-			Except(analysisToolchain),
+			Except(analysisToolchain).
+			Because("the kernel is shared by every module, so a dependency of the kernel is one of the whole library"),
 		// And the hole that exclusion is stays where the layout puts it: EXTRACT is the only stage that
 		// knows Go, so it is the only folder of the kernel a third-party dependency may be reached from.
 		"no package of the kernel but the extractor knows a third-party module": archunit.
@@ -304,7 +306,8 @@ func architectureRulesOfThisRepository() map[string]archunit.Checkable {
 			ExceptInFolder(extractorFolder).
 			ShouldNot().
 			DependOnExternalModules().
-			Matching(thirdPartyModules),
+			Matching(thirdPartyModules).
+			Because("extraction is the only stage that knows Go, so it is the only one that may know the toolchain"),
 		// The positive mood of the same predicate, over the one file that loads a project: the rule above
 		// permits a dependency, and this one is what says the permission is used and used there. Without
 		// it, an extractor that stopped asking the toolchain — and went back to arithmetic on import
@@ -314,7 +317,8 @@ func architectureRulesOfThisRepository() map[string]archunit.Checkable {
 			InFile(extractorFile).
 			Should().
 			DependOnExternalModules().
-			Matching(analysisToolchain),
+			Matching(analysisToolchain).
+			Because("imports are resolved by the Go toolchain, never by arithmetic on import strings"),
 		// The other half of rule 1, inside the project: the kernel knows no module, no report layer and no
 		// public surface. A kernel that knew a module could not be reused and the module could not be
 		// removed, which is the whole reason the shared code is a kernel and not a fifth module.
@@ -324,7 +328,8 @@ func architectureRulesOfThisRepository() map[string]archunit.Checkable {
 			ShouldNot().
 			DependOnFiles().
 			InFolder(anyFolder).
-			Except(kernelFolder + "/**"),
+			Except(kernelFolder + "/**").
+			Because("a kernel that knew a module could not be reused, and the module could not be removed"),
 		// Rule 3. The report layer turns violations into a test failure, so what it reads is the kernel's
 		// vocabulary and each module's violation types — the pure assertion half. A dependency on a
 		// module's fluent API, projection or extraction would mean it was phrasing something other than
@@ -336,13 +341,15 @@ func architectureRulesOfThisRepository() map[string]archunit.Checkable {
 			ShouldNot().
 			DependOnFiles().
 			InFolder(anyFolder).
-			Except(kernelFolder+"/**", "*/assertion"),
+			Except(kernelFolder+"/**", "*/assertion").
+			Because("the report layer phrases what a rule reported, and a module's violations are all a rule reports"),
 		"the report layer depends on no third-party module": archunit.
 			ProjectFiles(nil).
 			InFolder(reportFolder).
 			ShouldNot().
 			DependOnExternalModules().
-			Matching(thirdPartyModules),
+			Matching(thirdPartyModules).
+			Because("a dependency of the report layer would be a dependency of every user of the library"),
 		// Rule 4, the half that is a rule about everybody: the public surface re-exports the whole library,
 		// so anything inside the library depending on it would be a cycle through the root of the module —
 		// and would make the one package a user imports impossible to change without changing the code it
@@ -351,13 +358,15 @@ func architectureRulesOfThisRepository() map[string]archunit.Checkable {
 			ProjectFiles(nil).
 			ShouldNot().
 			DependOnFiles().
-			InPath(publicSurfaceFiles),
+			InPath(publicSurfaceFiles).
+			Because("the public surface re-exports the whole library, so depending on it from inside is a cycle"),
 		// And the acyclicity the layout table assumes rather than states: every arrow in it points one way,
 		// which is only true if no two files of this repository have to be read in a circle.
 		"no file of this repository depends on another in a circle": archunit.
 			ProjectFiles(nil).
 			Should().
-			HaveNoCycles(),
+			HaveNoCycles().
+			Because("every arrow of the layout points one way, which holds only if no two files are read in a circle"),
 	}
 
 	for _, module := range domainModulesOfThisRepository() {
@@ -371,7 +380,8 @@ func architectureRulesOfThisRepository() map[string]archunit.Checkable {
 			ShouldNot().
 			DependOnFiles().
 			InFolder(anyFolder).
-			Except(kernelFolder+"/**", module+"/**")
+			Except(kernelFolder+"/**", module+"/**").
+			Because("a helper two modules share belongs in the kernel, not in one of them")
 		// And the third-party half of the same thing: the toolchain is the extractor's, so a module that
 		// picked up a dependency of its own would be a dependency of every user of the library.
 		rules["the "+module+" module depends on no third-party module"] = archunit.
@@ -379,7 +389,8 @@ func architectureRulesOfThisRepository() map[string]archunit.Checkable {
 			InFolder(module + "/**").
 			ShouldNot().
 			DependOnExternalModules().
-			Matching(thirdPartyModules)
+			Matching(thirdPartyModules).
+			Because("the toolchain is the extractor's, and a module's own dependency would be every user's")
 	}
 	return rules
 }

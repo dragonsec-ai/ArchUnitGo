@@ -90,3 +90,21 @@ func (c LayersPolicyCondition) Check(options *kernel.CheckOptions) ([]assertion.
 func (c LayersPolicyCondition) String() string {
 	return c.policy.String()
 }
+
+// Because records why the policy exists, and hands back the policy with the reason on it for the line a
+// failure prints under its sentence:
+//
+//	Because("the database is reached through the domain, never from the API")
+//
+// It is LayersBuilder.Because on the policy this condition holds, so a clause or a layer chained after it
+// keeps the reason. The reason is trimmed, and a later Because replaces it. A blank reason is rejected:
+// Check returns the UserError wrapping common/fluentapi.ErrBlankReason.
+func (c LayersPolicyCondition) Because(reason string) LayersPolicyCondition {
+	return LayersPolicyCondition{policy: c.policy.Because(reason)}
+}
+
+// Explanation is the policy's reason and the patterns its layers were declared with, for the header of its
+// failure.
+func (c LayersPolicyCondition) Explanation() kernel.Explanation {
+	return c.policy.explanation()
+}

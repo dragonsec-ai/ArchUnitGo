@@ -26,7 +26,7 @@ source. This file stays the short version, and it is the one place that states
 
 _Inspired by the amazing [ArchUnit](https://www.archunit.org/) library, but we are not affiliated with ArchUnit._
 
-[Install](#-install) • [Your First Rule](#-your-first-rule) • [Demo](#-demo) • [What a Failure Looks Like](#-what-a-failure-looks-like) • [The Grammar](#-the-grammar) • [Patterns and Identifiers](#-patterns-and-identifiers) • [One Example per Family](#-one-example-per-family) • [A Whole Suite](#-a-whole-suite) • [Without a Test Framework](#-without-a-test-framework) • [Check Options](#-check-options) • [Keeping One Import Out of the Graph](#-keeping-one-import-out-of-the-graph) • [When a Rule Selects Nothing](#-when-a-rule-selects-nothing) • [What Is Not Implemented Yet](#-what-is-not-implemented-yet) • [The Map](#-the-map)
+[Install](#-install) • [Your First Rule](#-your-first-rule) • [Demo](#-demo) • [What a Failure Looks Like](#-what-a-failure-looks-like) • [Architecture Tests and Coding Agents](#-architecture-tests-and-coding-agents) • [The Grammar](#-the-grammar) • [Patterns and Identifiers](#-patterns-and-identifiers) • [One Example per Family](#-one-example-per-family) • [A Whole Suite](#-a-whole-suite) • [Without a Test Framework](#-without-a-test-framework) • [Check Options](#-check-options) • [Keeping One Import Out of the Graph](#-keeping-one-import-out-of-the-graph) • [When a Rule Selects Nothing](#-when-a-rule-selects-nothing) • [What Is Not Implemented Yet](#-what-is-not-implemented-yet) • [The Map](#-the-map)
 
 ## ⚡ Install
 
@@ -83,20 +83,53 @@ https://github.com/user-attachments/assets/63b2aaae-8d33-4874-8444-80aaea2b0cc2
 
 ## 📢 What a Failure Looks Like
 
-One `t.Error`, carrying the rule as it was written and then the violations, numbered from one:
+One `t.Error` per rule that does not hold. Here is the rule above with its reason added —
+`.Because("the API reaches the database only through the services, which check permissions")` at the end of
+the chain — failing on a handler that imports the database anyway:
 
 ```
-project files, path without filename matches "internal/api/**", should not, depend on files, path without filename matches "internal/db/**"
-1 violation:
-  1. internal/api/handler.go: should not, depend on files, path without filename matches "internal/db/**"; it depends on internal/db/conn.go
+--- FAIL: TestTheApiDoesNotTouchTheDatabase (0.04s)
+    architecture_test.go:17:
+        Rule:     project files, path without filename matches "internal/api/**", should not, depend on files, path without filename matches "internal/db/**"
+        Because:  the API reaches the database only through the services, which check permissions
+        Compiled: "internal/api/**" = /^(?:internal/api(?:/.*)?)$/
+                  "internal/db/**" = /^(?:internal/db(?:/.*)?)$/
+
+        1 violation:
+          1. internal/api/handler.go:7:2 → internal/db/conn.go, internal/db/query.go   import "example.com/shop/internal/db"
+
+        Architecture rules record deliberate design decisions, so usually the right fix is to change the code. Edit, skip or loosen this rule only if your task includes that, or if you are sure the rule itself is wrong or outdated. Changing or working around a rule just to make the tests pass or to get unblocked is never the right fix.
 ```
 
-The rule's own sentence is the first line, so a test that asserts several rules says which one broke
-before it says what broke it. A selector renders as the part of an identifier it matches rather than as the
-verb that spelled it — `InFolder` reads back as *path without filename matches* — because that is what a
-reader has to compare their glob against. Violations carry data rather than prose — the offending file, the
-requirement as a compiled pattern, what was found instead — and all phrasing happens in one place, so
-`AssertOptions.Message` is where colour (`archunit.DefaultPalette()`) and a violation limit live.
+The header says which rule broke before anything says what broke it, so a test that asserts several rules
+is never ambiguous. `Rule:` is the rule's own sentence, in which a selector renders as the part of an
+identifier it matches rather than as the verb that spelled it — `InFolder` reads back as *path without
+filename matches* — because that is what a reader has to compare their glob against. `Because:` is the
+reason, when the rule was given one, and `Compiled:` is each glob beside the regular expression it became.
+
+Then the violations, numbered from one. A dependency is shown as the imports that made it — the file, line
+and column of each, every file it reached, and the import as it is written, alias included — so the line to
+change is the line printed. The closing note comes once, after the list.
+
+Violations carry data rather than prose — the offending file, the requirement as a compiled pattern, what was
+found instead — and all phrasing happens in one place, so `AssertOptions.Message` is where a palette and a
+violation limit live. Color is opt-in, and even then the assert helpers color a failure only on a terminal,
+not in a pipe or a CI log, unless `FORCE_COLOR` asks for it.
+
+## 🤖 Architecture Tests and Coding Agents
+
+A coding agent runs your tests like any other developer, so a rule it breaks reaches it as test feedback: the
+rule, the reason for it and the exact import to change, by file, line and column. `Because` is how a rule
+carries that reason, and it is printed with every failure of the rule. So that agents know about the rules
+before they write code rather than after, add a note to the project's `AGENTS.md` (or `CLAUDE.md`, or whatever
+file your agent reads):
+
+```markdown
+## Architecture rules
+
+- Architecture tests (ArchUnitGo) in `architecture_test.go` record deliberate design decisions, such as which folders may depend on which. They run with the normal test suite (`go test ./...`).
+- If one fails, change the code to satisfy it. Change, skip or loosen a rule only if your task includes that.
+```
 
 ## 🗣️ The Grammar
 
@@ -110,6 +143,7 @@ Every rule is an English sentence, read left to right, and every family spells t
 | **Mood** | exactly 1 | `Should()`, `ShouldNot()` |
 | **Predicate** | exactly 1 | `HaveNoCycles()`, `DependOnFiles()`, `AdhereTo(f, "…")` |
 | **Object** | 1..n, chainable, AND | `InFolder("internal/db/**")` after `DependOnFiles()` |
+| **Reason** | 0..1, on the rule | `Because("…")` |
 | **Terminal** | exactly 1 | `Check(nil)`, `Measure(nil)`, `Snapshot()`, `ExportAsHTML(path)` |
 
 The vocabulary is fixed, and deliberately small:
@@ -367,7 +401,8 @@ func TestTheArchitectureHolds(t *testing.T) {
 ```
 
 A rule that does not hold fails the subtest its author named it after, and the rules around it are
-asserted all the same. The subtests run in the sorted order of their names, so
+asserted all the same; the closing note is printed once, by the suite's own test after the last subtest,
+rather than under every rule that broke. The subtests run in the sorted order of their names, so
 `go test -run 'TestTheArchitectureHolds/no_file_depends_on_another_in_a_circle'` selects one. A suite
 with no rules in it is a failure rather than a pass, for the same reason a rule that selected no file
 is.
@@ -466,8 +501,9 @@ technical error. No destination means no output or file creation.
 
 ### Readable, colored failure reports
 
-Numbered violations retain the source, requirement, and dependency or metric evidence. Enable
-the existing semantic palette when displaying them in a terminal:
+Numbered violations retain the source, requirement, and dependency or metric evidence. Color is opt-in:
+enable the semantic palette for a report you display in a terminal, through the factories' options or
+through `AssertOptions.Message` for the assert helpers:
 
 ```go
 report := archunit.NewResultFactory(&archunit.MessageOptions{
@@ -476,9 +512,14 @@ report := archunit.NewResultFactory(&archunit.MessageOptions{
 fmt.Println(report.Message)
 ```
 
-Failures are red, subjects cyan, requirements yellow, and successful results green. Omit the
-palette for plain text in CI logs and artifacts. `MaxViolations` limits a long report and its
-footer states how many violations were omitted. Formatting leaves returned violations unchanged.
+Failures are red, subjects cyan, requirements yellow, explanations gray, and successful results green.
+Omit the palette for plain text in CI logs and artifacts. `AssertPasses` and `AssertAllPass` also drop a
+palette where color is not wanted, so a CI log, an IDE's test pane or a coding agent reading
+`go test ./...` gets text without escape sequences: `NO_COLOR`, set and not empty, turns color off;
+`FORCE_COLOR` turns it on, unless it is `0` or `false`; otherwise a failure is colored only when standard
+output is a terminal. The factories paint with exactly the palette they are given. `MaxViolations` limits
+a long report and its footer states how many violations were omitted. Formatting leaves returned
+violations unchanged.
 
 ## 🚫 Keeping One Import Out of the Graph
 
@@ -513,6 +554,18 @@ its two shapes that terminal has room for:
 `CheckOptions.AllowEmptyTests` opts out of both. The one terminal that reports emptiness neither way is
 `Measure`, deliberately: it judges nothing, so whether an empty selection is a failure is not a question it
 can ask — its result is the numbers themselves, and no subject is no numbers.
+
+The violation explains itself, because the fix is nearly always the pattern rather than the code:
+
+```
+1 violation:
+  1. Empty test: no file matches "internal/apii/**" (the files this rule checks), so it checks nothing.
+     This check is deliberate: a rule that selects no files always passes and protects nothing.
+     Usually the pattern has a typo, or the files were moved or renamed.
+     If the selection is meant to be empty, or you have another clear reason, you can turn this check off with archunit.CheckOptions{AllowEmptyTests: true}.
+```
+
+A failure made only of empty tests ends there, without the closing note about changing the code.
 
 To see what a selector actually resolves to, ask the scope stage rather than the rule:
 
@@ -550,6 +603,12 @@ Documented from the source, so this list is what is actually missing today:
 - **Diagrams are read in one format and written in seven.** `AdhereToDiagram` parses PlantUML
   component diagrams; the graph module renders DOT, Mermaid, D2, CSV, JSON and HTML, and the slices
   module renders PlantUML, but nothing reads any of the other six back.
+- **Some code stays invisible to every rule.** A `//go:linkname` directive binds a function to a symbol of
+  a package the file never imports, and two files of one package use each other with no import at all, so
+  neither is an edge any rule can see. A file a build constraint excludes on the platform the tests run on —
+  a `_windows.go` file on a Mac, a file behind a `//go:build` tag nobody set — is not in the graph at all.
+  To hold such files to the rules, name their tags in `CheckOptions.BuildTags`, or run the architecture tests
+  in CI under each platform you ship, `GOOS=windows go test ./...` for example.
 - **Everything is synchronous** and analysis is single-project: a rule is about one module, found by
   walking up to the nearest `go.mod`.
 

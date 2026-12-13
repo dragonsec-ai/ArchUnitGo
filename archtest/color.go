@@ -10,7 +10,8 @@ package archtest
 //
 // ColorNone is the zero value and paints nothing, so the zero Palette is a plain-text report and color is
 // opted into rather than out of. That is worth more than it looks: test output is read at least as often
-// from a CI log, where an escape sequence is noise, as from a terminal.
+// from a CI log, where an escape sequence is noise, as from a terminal — which is also why the assert
+// helpers drop a palette that was asked for when their output is not going to a terminal.
 type Color uint8
 
 // The colors a report can be painted in: the eight of the ANSI basic set that are legible on a light and

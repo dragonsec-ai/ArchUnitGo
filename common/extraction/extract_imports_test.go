@@ -40,11 +40,14 @@ var _ = []any{fmt.Sprint, aliased.TrimSpace, New, sort.Strings}
 
 	// In source order, and a second import declaration is as much part of the file as the first.
 	want := []ImportInfo{
-		{Path: "fmt", Kind: ImportKindPlain},
-		{Path: "strings", Kind: ImportKindAliased},
-		{Path: "example.com/fixture/internal/db", Kind: ImportKindBlank},
-		{Path: "errors", Kind: ImportKindDot},
-		{Path: "sort", Kind: ImportKindPlain},
+		{Path: "fmt", Kind: ImportKindPlain, Line: 4, Column: 2, Specifier: `import "fmt"`},
+		{Path: "strings", Kind: ImportKindAliased, Line: 5, Column: 2, Specifier: `import aliased "strings"`},
+		{
+			Path: "example.com/fixture/internal/db", Kind: ImportKindBlank,
+			Line: 6, Column: 2, Specifier: `import _ "example.com/fixture/internal/db"`,
+		},
+		{Path: "errors", Kind: ImportKindDot, Line: 7, Column: 2, Specifier: `import . "errors"`},
+		{Path: "sort", Kind: ImportKindPlain, Line: 10, Column: 8, Specifier: `import "sort"`},
 	}
 	if len(imports) != len(want) {
 		t.Fatalf("imports = %v, want %v", imports, want)
@@ -53,6 +56,26 @@ var _ = []any{fmt.Sprint, aliased.TrimSpace, New, sort.Strings}
 		if imported != want[index] {
 			t.Errorf("imports[%d] = %v, want %v", index, imported, want[index])
 		}
+	}
+}
+
+func TestExtractImportsPointsAtTheDeclarationAsThisFileWroteIt(t *testing.T) {
+	// A `//line` directive maps what follows it to another file, which is right for a compiler error and
+	// wrong for a report that names this file: the position is the physical one. A raw string path is
+	// quoted the way the file quoted it.
+	path := writeSourceFile(t, "generated.go", "package api\n\n//line template.tmpl:40:1\nimport (\n\tdb `example.com/fixture/internal/db`\n)\n")
+
+	imports, err := ExtractImports(path)
+	if err != nil {
+		t.Fatalf("ExtractImports failed: %v", err)
+	}
+
+	want := ImportInfo{
+		Path: "example.com/fixture/internal/db", Kind: ImportKindAliased,
+		Line: 5, Column: 2, Specifier: "import db `example.com/fixture/internal/db`",
+	}
+	if len(imports) != 1 || imports[0] != want {
+		t.Errorf("imports = %+v, want [%+v]", imports, want)
 	}
 }
 
@@ -136,10 +159,16 @@ func TestExtractImportsReadsThisFilesOwnFile(t *testing.T) {
 	}
 
 	want := []ImportInfo{
-		{Path: "slices", Kind: ImportKindPlain},
-		{Path: "strings", Kind: ImportKindPlain},
-		{Path: "golang.org/x/tools/go/packages", Kind: ImportKindPlain},
-		{Path: "github.com/LukasNiessen/ArchUnitGo/common/archerror", Kind: ImportKindPlain},
+		{Path: "slices", Kind: ImportKindPlain, Line: 4, Column: 2, Specifier: `import "slices"`},
+		{Path: "strings", Kind: ImportKindPlain, Line: 5, Column: 2, Specifier: `import "strings"`},
+		{
+			Path: "golang.org/x/tools/go/packages", Kind: ImportKindPlain,
+			Line: 7, Column: 2, Specifier: `import "golang.org/x/tools/go/packages"`,
+		},
+		{
+			Path: "github.com/LukasNiessen/ArchUnitGo/common/archerror", Kind: ImportKindPlain,
+			Line: 9, Column: 2, Specifier: `import "github.com/LukasNiessen/ArchUnitGo/common/archerror"`,
+		},
 	}
 	if len(imports) != len(want) {
 		t.Fatalf("imports = %v, want %v", imports, want)

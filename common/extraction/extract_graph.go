@@ -72,6 +72,13 @@ const edgesPerNodeEstimate = 8
 //   - a file that fails to parse contributes the imports found before the parser gave up, and no more.
 //     One unreadable file must not fail every rule in a suite.
 //
+// Two ways one file can reach another are not imports, and stay invisible to every rule: a
+// `//go:linkname` directive, which binds a function to a symbol of a package the file never imports, and
+// a reference between two files of one package, which the language lets them make without an import.
+//
+// Every edge an import produced carries where it was written — Edge.Line, Edge.Column and
+// Edge.Specifier — so that a report can point at the declaration to change.
+//
 // A project with no source files yields an empty graph and no error, without invoking the toolchain at
 // all. Whether that emptiness is a problem is a rule's question, and the empty-test guard is where it is
 // asked.
@@ -208,6 +215,9 @@ func loadProjectBuild(directory string, files []FileInfo, options *SourceOptions
 
 // importEdges resolves one node's imports to the nodes they point at. A node with no imports yields no
 // edges: its self-edge is what puts it in the graph, and ExtractGraph adds that.
+//
+// Every edge carries the position and the spelling of the import it came from, so one import of a
+// package is as many edges as the package has files, all pointing back at the same declaration.
 func (b projectBuild) importEdges(node FileInfo, options *SourceOptions) []Edge {
 	imports, parseFailure := ExtractImports(node.Path)
 	if parseFailure != nil && len(imports) == 0 {
@@ -224,15 +234,21 @@ func (b projectBuild) importEdges(node FileInfo, options *SourceOptions) []Edge 
 		if external {
 			// The import path itself, exactly as the file wrote it: an external target is a module this
 			// library knows nothing else about, and rules about external dependencies match against it.
-			edges = append(edges, NewEdge(node.Identifier, imported.Path, true, imported.Kind))
+			edges = append(edges, writtenAt(NewEdge(node.Identifier, imported.Path, true, imported.Kind), imported))
 			continue
 		}
 		// No target at all is the project's own code with no node to point at, and yields no edge.
 		for _, target := range targets {
-			edges = append(edges, NewEdge(node.Identifier, target, false, imported.Kind))
+			edges = append(edges, writtenAt(NewEdge(node.Identifier, target, false, imported.Kind), imported))
 		}
 	}
 	return edges
+}
+
+// writtenAt is the edge with the position and the spelling of the import it was resolved from.
+func writtenAt(edge Edge, imported ImportInfo) Edge {
+	edge.Line, edge.Column, edge.Specifier = imported.Line, imported.Column, imported.Specifier
+	return edge
 }
 
 // buildFlags turns build tags into the flags the toolchain takes them as. No tags means no flag, so the
