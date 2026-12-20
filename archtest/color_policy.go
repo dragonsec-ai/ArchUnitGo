@@ -22,8 +22,18 @@ import "os"
 // paints with exactly the palette it is given, so a report assembled by a caller of its own is the same on
 // every machine.
 func reportPalette(chosen Palette) Palette {
-	return paletteFor(chosen, os.LookupEnv, standardOutputIsTerminal())
+	if chosen == (Palette{}) {
+		return chosen
+	}
+	return paletteFor(chosen, os.LookupEnv, stdoutIsTerminal)
 }
+
+// stdoutIsTerminal is asked once, while the package is initialized and before any test runs. Asking on
+// every report would read os.Stdout while a parallel test may be replacing it to capture its output, and
+// the race detector would fail that user's test run.
+//
+//nolint:gochecknoglobals // read-only after package initialization; asking later would race with tests.
+var stdoutIsTerminal = standardOutputIsTerminal()
 
 // paletteFor is reportPalette with the environment and the terminal handed in, which is all of its decision
 // and the part a test can pin.
