@@ -37,8 +37,11 @@ func TestEveryTerminalOfThisModuleGuardsAgainstAnEmptyTest(t *testing.T) {
 	// is a predicate the first level finds, so a third level that found nothing — or one whose `except`
 	// verbs were folded back into the second — would leave the sweep saying nothing about the companion an
 	// exclusion is. An exclusion is only valid after a verb that selected something, so each of them has to
-	// be reachable through an object verb and nowhere else.
+	// be reachable through an object verb and nowhere else. Because is swept beside the object verbs, so a
+	// reason cannot be what switches a terminal's guard off either.
 	for _, sentence := range []string{
+		"HaveNoCycles.Because",
+		"DependOnFiles.Because",
 		"DependOnFiles.InFolder.Except",
 		"DependOnFiles.InFolder.ExceptWithName",
 		"DependOnFiles.InFolder.ExceptInFolder",
@@ -110,6 +113,7 @@ func terminalsOf(t *testing.T, stages ...any) []terminal {
 	for _, stage := range stages {
 		for _, predicate := range reachableTerminals(t, "", stage, narrowing) {
 			terminals = append(terminals, predicate)
+			terminals = append(terminals, reachableTerminals(t, predicate.sentence, predicate.checkable, explaining)...)
 			for _, object := range reachableTerminals(t, predicate.sentence, predicate.checkable, narrowing) {
 				terminals = append(terminals, object)
 				terminals = append(terminals, reachableTerminals(t, object.sentence, object.checkable, excluding)...)
@@ -122,8 +126,15 @@ func terminalsOf(t *testing.T, stages ...any) []terminal {
 // narrowing and excluding are the two halves of a stage's method set: the verbs that select, and the `except`
 // companions that qualify what a verb selected. The walk needs them apart because the order they are typed in
 // is part of the grammar — everything else about a stage it discovers by reflection.
+//
+// explaining is the one verb that is neither: Because selects nothing, so an exclusion after it has nothing to
+// qualify, and it is swept once per predicate rather than walked further.
 func narrowing(method string) bool {
-	return !excluding(method)
+	return !excluding(method) && !explaining(method)
+}
+
+func explaining(method string) bool {
+	return method == "Because"
 }
 
 func excluding(method string) bool {

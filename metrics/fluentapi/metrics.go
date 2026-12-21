@@ -92,6 +92,10 @@ type MetricsBuilder struct {
 	// has nowhere to put an error, and failing at the end of the chain is what lets the chain read as a
 	// sentence.
 	err error
+	// reason is why the rule built on this scope exists, as a terminal's Because was given it and trimmed, or
+	// empty when it was not given. It is kept on the scope because every terminal of this module holds one,
+	// which makes this the one place all three can set it and a report can read it back.
+	reason string
 }
 
 // Metrics is the entry point of every rule about numbers: `metrics`.
@@ -189,30 +193,35 @@ func (b MetricsBuilder) String() string {
 // A pattern a scope verb rejected is returned before the project is read, and the error is otherwise a
 // project that cannot be located, extracted or read. It is never a rule failure.
 func (b MetricsBuilder) resolve(options *kernel.CheckOptions) (projection.Subjects, error) {
-	return b.resolveLogged(options, nil)
+	subjects, _, err := b.resolveLogged(options, nil)
+	return subjects, err
 }
 
-// resolveLogged shares the existing extraction and observes it only when debug is enabled.
-func (b MetricsBuilder) resolveLogged(options *kernel.CheckOptions, log *logging.Logger) (projection.Subjects, error) {
+// resolveLogged shares the existing extraction and observes it only when debug is enabled. It also says how
+// many files the folder, path and name verbs selected before the class verbs narrowed them, which is what an
+// empty rule needs to name the selection that came back empty.
+func (b MetricsBuilder) resolveLogged(
+	options *kernel.CheckOptions, log *logging.Logger,
+) (projection.Subjects, int, error) {
 	if b.err != nil {
-		return projection.Subjects{}, b.err
+		return projection.Subjects{}, 0, b.err
 	}
 	graph, err := options.ExtractGraph(b.locator)
 	if err != nil {
-		return projection.Subjects{}, err
+		return projection.Subjects{}, 0, err
 	}
 	log.LogGraph(graph)
 	selected := projection.SelectFiles(graph, b.fileSelectors()...)
 	log.LogSelection("metric file", selected)
 	root, err := extraction.LocateProject(b.locator)
 	if err != nil {
-		return projection.Subjects{}, err
+		return projection.Subjects{}, 0, err
 	}
 	files, err := metricsextraction.ExtractFileInfo(root, selected)
 	if err != nil {
-		return projection.Subjects{}, err
+		return projection.Subjects{}, 0, err
 	}
-	return projection.SelectSubjects(graph, files, b.classSelectors()...), nil
+	return projection.SelectSubjects(graph, files, b.classSelectors()...), len(selected), nil
 }
 
 // fileSelectors are the scope verbs that describe a file, and classSelectors the ones that describe a class.
@@ -260,6 +269,48 @@ func (b MetricsBuilder) rejected() string {
 		return ""
 	}
 	return " (rejected: " + b.err.Error() + ")"
+}
+
+// because is Because for every terminal of this module: the scope with the reason on it, trimmed, or the
+// scope rejected when the reason is blank.
+func (b MetricsBuilder) because(reason string) MetricsBuilder {
+	trimmed, given := kernel.Reason(reason)
+	if !given {
+		return b.rejecting("because", reason, kernel.ErrBlankReason)
+	}
+	explained := b
+	explained.reason = trimmed
+	return explained
+}
+
+// explanation is the Explanation of a rule built on this scope: its reason, and the patterns of its scope
+// verbs in the order they were chained.
+func (b MetricsBuilder) explanation() kernel.Explanation {
+	return kernel.Explain(b.reason, b.selectors...)
+}
+
+// measured is the population a rule about numbers judged, as the empty-test guard is asked about it: the
+// measurements it read, and the scope verbs that selected what they were read off.
+//
+// The subject is `measurements` and not `files` or `classes`, because which population a metric reads is the
+// metric's own business. What the empty selection was made of is a report's to say, and it is the selection
+// that came back empty that is named, with the verbs that made it: the files, when the folder, path and name
+// verbs selected none; the classes, when the class verbs selected none among the files that were selected;
+// and the classes too when no class verb was written and the files declare none, which is a class metric over
+// a folder of functions.
+func (b MetricsBuilder) measured(
+	subjects projection.Subjects, selectedFiles, measurements int,
+) kernel.EmptyTestPopulation {
+	population := kernel.EmptyTestPopulation{
+		Subject: "measurements", Matched: measurements, Selectors: b.fileSelectors(),
+	}
+	if selectedFiles > 0 && len(subjects.Classes) == 0 {
+		population.Noun = "class"
+		if classSelectors := b.classSelectors(); len(classSelectors) > 0 {
+			population.Selectors = classSelectors
+		}
+	}
+	return population
 }
 
 // selecting is every scope verb: compile the string the user typed with this builder's factory, and hand back

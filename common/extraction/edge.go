@@ -19,6 +19,14 @@ type Edge struct {
 	// ImportKinds is the set of import flavors that produced this edge. Parallel imports are
 	// merged into one Edge whose kinds are the union of theirs.
 	ImportKinds ImportKindSet
+	// Line and Column are where in Source the import that produced this edge was written, counted from
+	// one, and Specifier is that import as the file spelled it — `import d "example.com/x/db"`. They are
+	// what a report points a reader at instead of a file alone. All three are zero for an edge nothing
+	// was written for — a self-edge, an edge built by hand — and a report then names the two nodes
+	// alone rather than inventing a position. Parallel imports keep the one written first.
+	Line      int
+	Column    int
+	Specifier string
 }
 
 // NewEdge builds an edge between two nodes, normalising both identifiers.
@@ -56,12 +64,9 @@ func (e Edge) IsSelfEdge() bool {
 // self-edge claiming a plain import. Downstream code drops self-edges without reading either field,
 // so the two shapes would differ only where a report looked closely enough to disagree with itself.
 func (e Edge) canonical() Edge {
-	normalized := Edge{
-		Source:      NormalizeIdentifier(e.Source),
-		Target:      NormalizeIdentifier(e.Target),
-		External:    e.External,
-		ImportKinds: e.ImportKinds,
-	}
+	normalized := e
+	normalized.Source = NormalizeIdentifier(e.Source)
+	normalized.Target = NormalizeIdentifier(e.Target)
 	if normalized.IsSelfEdge() {
 		return Edge{Source: normalized.Source, Target: normalized.Target}
 	}
@@ -77,12 +82,35 @@ func (e Edge) key() edgeKey {
 // merge folds another edge between the same two nodes into this one, unioning their import kinds.
 // Two edges disagreeing about externality means one of them saw a target the other did not resolve,
 // so externality is unioned too.
+//
+// The position is the one written first, so that the edge a report points at is the import a reader
+// meets first in the file — and a merge is the same edge whichever order the two arrived in.
 func (e Edge) merge(other Edge) Edge {
-	return Edge{
-		Source:      e.Source,
-		Target:      e.Target,
-		External:    e.External || other.External,
-		ImportKinds: e.ImportKinds.Union(other.ImportKinds),
+	merged := e
+	merged.External = e.External || other.External
+	merged.ImportKinds = e.ImportKinds.Union(other.ImportKinds)
+	if other.writtenBefore(e) {
+		merged.Line, merged.Column, merged.Specifier = other.Line, other.Column, other.Specifier
+	}
+	return merged
+}
+
+// writtenBefore reports whether this edge's import comes before other's in the file both start in: an
+// edge with a position before one without, then the earlier line, the earlier column, and — for two
+// imports at one spot, which only an edge built by hand can claim — the specifier in byte order, so
+// that the answer never depends on which of the two was asked.
+func (e Edge) writtenBefore(other Edge) bool {
+	switch {
+	case e.Line == 0:
+		return false
+	case other.Line == 0:
+		return true
+	case e.Line != other.Line:
+		return e.Line < other.Line
+	case e.Column != other.Column:
+		return e.Column < other.Column
+	default:
+		return e.Specifier < other.Specifier
 	}
 }
 

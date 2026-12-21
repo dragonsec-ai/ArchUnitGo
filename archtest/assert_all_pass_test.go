@@ -72,7 +72,8 @@ func TestTheSubtestsOfASuiteAreRunInTheSameOrderOnEveryRun(t *testing.T) {
 func TestARuleOfASuiteThatDoesNotHoldFailsItsOwnSubtestAndNoOther(t *testing.T) {
 	// A framework counts failures per subtest, which is what the suite form is for: the rule that broke is
 	// named by the subtest that failed, and the rules around it are still asserted and still pass. The failure
-	// is the subtest's and not the suite's — nothing is reported against the test that called the helper.
+	// is the subtest's and not the suite's — the one thing reported against the test that called the helper
+	// is the closing note, which belongs to no one rule.
 	// The failing rule sorts first on purpose: the subtests are counted before their outcomes are read, so a
 	// helper that stopped at the first Run that came back false would record one subtest here instead of three.
 	framework := &runner{}
@@ -81,6 +82,7 @@ func TestARuleOfASuiteThatDoesNotHoldFailsItsOwnSubtestAndNoOther(t *testing.T) 
 		"a rule that does not hold": namingViolations(t, "a.go", "b.go"),
 		"another rule that holds":   nil,
 	})
+	plainOutput(t)
 
 	archtest.AssertAllPass(framework, suite, nil)
 
@@ -88,13 +90,72 @@ func TestARuleOfASuiteThatDoesNotHoldFailsItsOwnSubtestAndNoOther(t *testing.T) 
 	if names := framework.names(); !slices.Equal(names, want) {
 		t.Fatalf("the suite ran the subtests %v, want one per rule even after one of them failed: %v", names, want)
 	}
-	if failures := framework.failures(t); len(failures) != 0 {
-		t.Errorf("the suite reported %v against the test itself, want each failure inside its own subtest", failures)
+	if failures := framework.failures(t); !slices.Equal(failures, []string{theClosingNote}) {
+		t.Errorf("the suite reported %v against the test itself, want each failure inside its own subtest "+
+			"and the closing note alone outside them", failures)
 	}
 	for _, subtest := range framework.subtests {
 		if failed := subtest.name == "a rule that does not hold"; failed != subtest.failed {
 			t.Errorf("the subtest %q failed: %t, want %t", subtest.name, subtest.failed, failed)
 		}
+	}
+}
+
+func TestASuiteEndsWithTheClosingNoteOnceAfterEveryRuleOfIt(t *testing.T) {
+	// The closing note is said once per failure message, and a suite's failure is all of its subtests: it is
+	// reported against the test that asserted the suite, after the last subtest, however many rules broke —
+	// and not at all when every rule held, or when what failed was empty tests alone, where the rule is what
+	// has to be fixed.
+	plainOutput(t)
+	for _, wanted := range []struct {
+		name   string
+		suite  map[string][]kernel.Violation
+		events []string
+	}{
+		{
+			name: "two rules that do not hold",
+			suite: map[string][]kernel.Violation{
+				"a": namingViolations(t, "a.go"), "b": nil, "c": namingViolations(t, "c.go"),
+			},
+			events: []string{"run a", "run b", "run c", "error"},
+		},
+		{
+			name: "a rule that selected nothing and a rule that does not hold",
+			suite: map[string][]kernel.Violation{
+				"a": {kernel.NewEmptyTestViolation("files", folderMatcher(t, "internal/renamed/**"))},
+				"b": namingViolations(t, "b.go"),
+			},
+			events: []string{"run a", "run b", "error"},
+		},
+		{
+			name: "rules that selected nothing and nothing else",
+			suite: map[string][]kernel.Violation{
+				"a": {kernel.NewEmptyTestViolation("files", folderMatcher(t, "internal/renamed/**"))},
+				"b": nil,
+			},
+			events: []string{"run a", "run b"},
+		},
+		{
+			name:   "rules that all hold",
+			suite:  map[string][]kernel.Violation{"a": nil, "b": nil},
+			events: []string{"run a", "run b"},
+		},
+	} {
+		t.Run(wanted.name, func(t *testing.T) {
+			framework := &runner{}
+			suite, _ := suiteOf(wanted.suite)
+
+			archtest.AssertAllPass(framework, suite, nil)
+
+			if !slices.Equal(framework.events, wanted.events) {
+				t.Errorf("the suite went %v, want %v", framework.events, wanted.events)
+			}
+			for _, failure := range framework.failures(t) {
+				if failure != theClosingNote {
+					t.Errorf("the suite reported %q against the test itself, want the closing note", failure)
+				}
+			}
+		})
 	}
 }
 
@@ -122,6 +183,7 @@ func TestASuiteWithNoRulesInItIsAFailureRatherThanASilentPass(t *testing.T) {
 		"an empty suite": {},
 	} {
 		framework := &runner{}
+		plainOutput(t)
 
 		archtest.AssertAllPass(framework, suite, nil)
 
@@ -221,6 +283,14 @@ func (r *suiteRule) String() string {
 type runner struct {
 	recorder
 	subtests []subtest
+	events   []string
+}
+
+// Error is the recorder's, noted in the order of events too, which is how a test sees that a failure the
+// suite reports itself comes after its subtests.
+func (r *runner) Error(args ...any) {
+	r.events = append(r.events, "error")
+	r.recorder.Error(args...)
 }
 
 // subtest is one rule's outcome as a framework reports it: the name the suite ran it under, and whether the
@@ -235,6 +305,7 @@ func (r *runner) Run(name string, f func(t *testing.T)) bool {
 	// framework reads that back off — which is all a test of the suite form needs, because what the failure
 	// reads as is AssertPasses's promise and is tested against a recorder over there.
 	handle := &testing.T{}
+	r.events = append(r.events, "run "+name)
 	f(handle)
 	r.subtests = append(r.subtests, subtest{name: name, failed: handle.Failed()})
 	return !handle.Failed()

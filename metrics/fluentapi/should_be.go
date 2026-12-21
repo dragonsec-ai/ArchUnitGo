@@ -158,7 +158,7 @@ func (b MetricBuilder) ShouldBeAboveOrEqual(limit float64) MetricsThresholdCondi
 // opened, written or closed — and never a failing rule. When it is non-nil the violations say nothing.
 func (c MetricsThresholdCondition) Check(options *kernel.CheckOptions) ([]assertion.Violation, error) {
 	return options.LoggedCheck(c, func(log *logging.Logger) ([]assertion.Violation, error) {
-		subjects, err := c.rule.scope.resolveLogged(options, log)
+		subjects, selectedFiles, err := c.rule.scope.resolveLogged(options, log)
 		if err != nil {
 			return nil, err
 		}
@@ -172,7 +172,8 @@ func (c MetricsThresholdCondition) Check(options *kernel.CheckOptions) ([]assert
 			log.LogMetric(measurement)
 		}
 
-		if empty := options.GatherEmptyTestViolations(c.population(len(measurements))); len(empty) > 0 {
+		population := c.rule.scope.measured(subjects, selectedFiles, len(measurements))
+		if empty := options.GatherEmptyTestViolations(population); len(empty) > 0 {
 			// A rule with no number is reported instead of being judged: no measurement means no measurement on the
 			// wrong side of the figure, so every such rule would otherwise pass forever.
 			return empty, nil
@@ -190,17 +191,23 @@ func (c MetricsThresholdCondition) String() string {
 	return strings.Join(stages, ", ") + c.rule.scope.rejected()
 }
 
-// population is the one population this rule selected, as the empty-test guard is asked about it.
+// Because records why the rule exists, and hands back the rule with the reason on it for the line a
+// failure prints under the rule's sentence:
 //
-// The subject is `measurements` and not `files` or `classes`, for the reason MetricsSatisfactionCondition's is:
-// which population a metric reads is the metric's own business, so what a reader has to be told is that the rule
-// ended up with no number to compare, whichever of the two its scope selected.
-func (c MetricsThresholdCondition) population(matched int) kernel.EmptyTestPopulation {
-	return kernel.EmptyTestPopulation{
-		Subject:   "measurements",
-		Matched:   matched,
-		Selectors: c.rule.scope.selectors,
-	}
+//	Because("a file longer than a screenful is split before it is reviewed")
+//
+// The reason is trimmed, and a later Because replaces it. A blank reason is rejected: Check returns the
+// UserError wrapping common/fluentapi.ErrBlankReason.
+func (c MetricsThresholdCondition) Because(reason string) MetricsThresholdCondition {
+	explained := c
+	explained.rule.scope = c.rule.scope.because(reason)
+	return explained
+}
+
+// Explanation is the rule's reason and the patterns its scope verbs were written with, for the header of its
+// failure.
+func (c MetricsThresholdCondition) Explanation() kernel.Explanation {
+	return c.rule.scope.explanation()
 }
 
 // comparing is all five verbs: the rule they were asked of, and the comparison the verb named. The mood is not

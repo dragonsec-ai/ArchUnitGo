@@ -158,6 +158,47 @@ func TestEdgeMergeUnionsExternality(t *testing.T) {
 	}
 }
 
+func TestEdgeMergeKeepsTheImportWrittenFirstWhicheverArrivesFirst(t *testing.T) {
+	at := func(line, column int, specifier string) Edge {
+		edge := NewEdge("a.go", "b.go", false, ImportKindPlain)
+		edge.Line, edge.Column, edge.Specifier = line, column, specifier
+		return edge
+	}
+	tests := []struct {
+		name          string
+		first, second Edge
+		want          Edge
+	}{
+		{name: "an earlier line", first: at(9, 2, "later"), second: at(4, 2, "earlier"), want: at(4, 2, "earlier")},
+		{name: "an earlier column", first: at(4, 20, "later"), second: at(4, 8, "earlier"), want: at(4, 8, "earlier")},
+		{name: "a position over none", first: at(0, 0, ""), second: at(7, 2, "written"), want: at(7, 2, "written")},
+		{name: "two at one spot", first: at(3, 1, "b"), second: at(3, 1, "a"), want: at(3, 1, "a")},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			for _, merged := range []Edge{test.first.merge(test.second), test.second.merge(test.first)} {
+				if merged != test.want {
+					t.Errorf("merged = %+v, want %+v", merged, test.want)
+				}
+			}
+		})
+	}
+}
+
+func TestEdgeCanonicalKeepsThePositionOfADependencyAndDropsTheOneOfASelfEdge(t *testing.T) {
+	dependency := NewEdge(`.\a.go`, "b.go", false, ImportKindPlain)
+	dependency.Line, dependency.Column, dependency.Specifier = 3, 8, `import "example.com/x/b"`
+	self := NewEdge("a.go", "./a.go", false, ImportKindPlain)
+	self.Line, self.Column, self.Specifier = 3, 8, `import "example.com/x/a"`
+
+	if got := dependency.canonical(); got.Line != 3 || got.Column != 8 || got.Specifier != dependency.Specifier {
+		t.Errorf("canonical() = %+v, want the position kept", got)
+	}
+	if got := self.canonical(); got != SelfEdge("a.go") {
+		t.Errorf("canonical() = %+v, want the bare self-edge %+v", got, SelfEdge("a.go"))
+	}
+}
+
 func TestEdgeString(t *testing.T) {
 	tests := []struct {
 		name string

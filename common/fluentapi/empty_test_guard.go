@@ -34,6 +34,16 @@ type EmptyTestPopulation struct {
 	// chained them. They are the data a reader needs in order to see which pattern was wrong, and they go
 	// straight onto the violation.
 	Selectors []matching.Filter
+	// Role is which side of the rule this population is on — assertion.RoleSubject, the zero value, for
+	// what the rule checks, assertion.RoleObject for what a relational rule checks it against — and it
+	// goes straight onto the violation.
+	Role assertion.SelectionRole
+	// Group is the named group this population was narrowed to — `layer "ui"`, `slice "api"` — or empty
+	// when it is not one group among several, and it goes straight onto the violation.
+	Group string
+	// Noun is what this population is made of, as one of them is called — `class` — when its selectors
+	// cannot say, or empty, and it goes straight onto the violation.
+	Noun string
 }
 
 // GatherEmptyTestViolations is the empty-test guard as a terminal wires it in: one
@@ -64,6 +74,7 @@ func (o *CheckOptions) GatherEmptyTestViolations(populations ...EmptyTestPopulat
 		// Through EmptyTestOptions, so AllowEmptyTests is copied out of the user's bag in exactly one
 		// place, and through the kernel's own guard, so the decision itself is made in exactly one.
 		guard := o.EmptyTestOptions(population.Subject, population.Selectors...)
+		guard.Role, guard.Group, guard.Noun = population.Role, population.Group, population.Noun
 		violations = append(violations, assertion.GatherEmptyTestViolations(population.Matched, guard)...)
 	}
 	return violations

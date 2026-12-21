@@ -1335,13 +1335,16 @@ func TestALayerPolicyThisRepositoryBreaksReportsTheOffendingLayers(t *testing.T)
 		t.Errorf("the violation blames `%s %v`, want the sealed layer's clause", sealed.Mood, sealed.Named)
 	}
 
-	// And the report a test failure would print, through the same factory every other rule's violations go to.
+	// And the report a test failure would print, through the same factory every other rule's violations go to:
+	// the pair of layers, then the import that connects them, where this repository wrote it.
 	message := archunit.NewViolationFactory(nil).Message(blocked)
-	if !strings.HasPrefix(message, `layer "report": may not depend on layers "files"; it depends on files through archtest/`) {
-		t.Errorf("the violation reads %q, want the pair of layers first and the files after it", message)
+	if !strings.HasPrefix(message, `layer "report": may not depend on layers "files"; it depends on files`+"\narchtest/") ||
+		!strings.Contains(message, ` → files/assertion/`) ||
+		!strings.Contains(message, `   import filesassertion "github.com/LukasNiessen/ArchUnitGo/files/assertion"`) {
+		t.Errorf("the violation reads %q, want the pair of layers first and the import after it", message)
 	}
 	if sealed := archunit.NewViolationFactory(nil).Message(sealed); !strings.HasPrefix(sealed,
-		`layer "files": may only depend on no layers; it depends on kernel through files/`) {
+		`layer "files": may only depend on no layers; it depends on kernel`+"\nfiles/") {
 		t.Errorf("the sealed layer's violation reads %q, want its clause read as `no layers`", sealed)
 	}
 }
@@ -1500,8 +1503,9 @@ func TestASliceRuleThisRepositoryBreaksReportsTheFilesThatBrokeIt(t *testing.T) 
 
 	// And the report a test failure would print, through the same factory every other rule's violations go to.
 	message := archunit.NewViolationFactory(nil).Message(broken)
-	if !strings.HasPrefix(message, `slice "files": should not, contain dependency "common"; it depends on common through files/`) {
-		t.Errorf("the violation reads %q, want the pair of slices first and the files after it", message)
+	if !strings.HasPrefix(message, `slice "files": should not, contain dependency "common"; it depends on common`+"\nfiles/") ||
+		!strings.Contains(message, ` → common/`) || !strings.Contains(message, `   import `) {
+		t.Errorf("the violation reads %q, want the pair of slices first and the imports after it", message)
 	}
 }
 
@@ -1728,8 +1732,8 @@ component [transport]
 	}
 	message := archunit.NewViolationFactory(nil).Message(undrawn)
 	if !strings.HasPrefix(message, `slice "archtest": should, adhere to diagram; `+
-		"it depends on files, which the diagram does not draw through archtest/") {
-		t.Errorf("the violation reads %q, want the slices first and the files after them", message)
+		"it depends on files, which the diagram does not draw\narchtest/") || !strings.Contains(message, " → files/") {
+		t.Errorf("the violation reads %q, want the slices first and the imports after them", message)
 	}
 
 	// And the modifiers, on the same drawing: one of them is about the drawing's own extra components, the
@@ -2852,8 +2856,12 @@ func TestTheReportOfARuleThisRepositoryBreaksNamesEveryOffender(t *testing.T) {
 	if want := strconv.Itoa(len(violations)) + " violations:"; lines[0] != want {
 		t.Errorf("the report begins %q, want %q", lines[0], want)
 	}
-	if len(lines) != len(violations)+1 {
-		t.Errorf("the report has %d lines, want the count and one per violation:\n%s", len(lines), result.Message)
+	if len(lines) != len(violations)+3 {
+		t.Fatalf("the report has %d lines, want the count, one per violation, a blank line and the closing note:\n%s",
+			len(lines), result.Message)
+	}
+	if closing := lines[len(lines)-2:]; closing[0] != "" || closing[1] != theClosingNote {
+		t.Errorf("the report ends %q, want a blank line and the closing note", closing)
 	}
 	for number, violation := range violations {
 		naming, ok := violation.(archunit.FileNamingViolation)
@@ -2938,14 +2946,27 @@ func TestTheReportOfAnEmptyRuleExplainsWhyThatIsAFailure(t *testing.T) {
 	if result.Passed {
 		t.Errorf("the report of %s passed, want the empty rule reported as the failure it is", rule)
 	}
-	want := "1 violation:\n" +
-		`  1. no files matched: path without filename matches "common/renamed/**"; ` +
-		"an empty rule would hold forever, so selecting nothing is a violation rather than a pass " +
-		"(AllowEmptyTests opts out)"
+	want := "1 violation:\n" + theEmptyTestOfTheRenamedFolder
 	if result.Message != want {
 		t.Errorf("the report of %s reads\n%s\nwant\n%s", rule, result.Message, want)
 	}
 }
+
+// theEmptyTestOfTheRenamedFolder is how a report lists the empty test of a rule written over
+// `common/renamed/**`, a folder this repository does not have: the four lines every ArchUnit port explains an
+// empty selection in, numbered and indented as the first violation of a list.
+const theEmptyTestOfTheRenamedFolder = `  1. Empty test: no file matches "common/renamed/**" (the files this rule checks), ` +
+	"so it checks nothing.\n" +
+	"     This check is deliberate: a rule that selects no files always passes and protects nothing.\n" +
+	"     Usually the pattern has a typo, or the files were moved or renamed.\n" +
+	"     If the selection is meant to be empty, or you have another clear reason, " +
+	"you can turn this check off with archunit.CheckOptions{AllowEmptyTests: true}."
+
+// theClosingNote is the line a failing report ends with, in the words every ArchUnit port uses.
+const theClosingNote = "Architecture rules record deliberate design decisions, so usually the right fix is to " +
+	"change the code. Edit, skip or loosen this rule only if your task includes that, or if you are sure the " +
+	"rule itself is wrong or outdated. Changing or working around a rule just to make the tests pass or to " +
+	"get unblocked is never the right fix."
 
 func TestARuleThisRepositoryKeepsPassesThroughTheAssertHelper(t *testing.T) {
 	// The library used exactly as its documentation says to use it, on itself: a rule, the assert helper, the
@@ -2964,32 +2985,31 @@ func TestTheAssertHelperFailsTheTestWithTheReportOfARuleThisRepositoryBreaks(t *
 	// repository does break, asserted against a handle that records instead of failing. What a user would see
 	// is one failure — the rule as they wrote it, the count, and their offending files numbered under it.
 	t.Cleanup(archunit.ClearGraphCache)
+	t.Setenv("NO_COLOR", "1")
 
 	framework := &recorder{}
-	rule := archunit.ProjectFiles(nil).InFolder("common/matching").Should().HaveName("regex_factory.go")
+	rule := archunit.ProjectFiles(nil).InFolder("common/matching").Should().HaveName("regex_factory.go").
+		Because("each package of the kernel keeps its compiled patterns in one file")
 
 	archunit.AssertPasses(framework, rule, nil)
 
 	if len(framework.failures) != 1 {
 		t.Fatalf("%s reported %d failures, want the one report:\n%v", rule, len(framework.failures), framework.failures)
 	}
-	lines := strings.Split(framework.failures[0], "\n")
-	if lines[0] != rule.String() {
-		t.Errorf("the failure begins %q, want the rule as it was written, %q", lines[0], rule.String())
-	}
-	if lines[1] != "3 violations:" {
-		t.Errorf("the failure counts them as %q, want %q", lines[1], "3 violations:")
-	}
-	for number, offender := range []string{
-		"common/matching/exclusion.go",
-		"common/matching/filter.go",
-		"common/matching/match_target.go",
-	} {
-		want := "  " + strconv.Itoa(number+1) + ". " + offender +
-			`: should, filename matches "regex_factory.go"; it does not`
-		if lines[number+2] != want {
-			t.Errorf("the failure reads\n\t%s\nwant\n\t%s", lines[number+2], want)
-		}
+	want := "\n" +
+		"Rule:     " + rule.String() + "\n" +
+		"Because:  each package of the kernel keeps its compiled patterns in one file\n" +
+		`Compiled: "common/matching" = /^(?:common/matching)$/` + "\n" +
+		`          "regex_factory.go" = /^(?:regex_factory\.go)$/` + "\n" +
+		"\n" +
+		"3 violations:\n" +
+		`  1. common/matching/exclusion.go: should, filename matches "regex_factory.go"; it does not` + "\n" +
+		`  2. common/matching/filter.go: should, filename matches "regex_factory.go"; it does not` + "\n" +
+		`  3. common/matching/match_target.go: should, filename matches "regex_factory.go"; it does not` + "\n" +
+		"\n" +
+		theClosingNote
+	if framework.failures[0] != want {
+		t.Errorf("the failure reads\n%s\nwant\n%s", framework.failures[0], want)
 	}
 }
 
@@ -3002,10 +3022,15 @@ func TestBothHalvesOfTheAssertOptionsReachTheirOwnHalfOfTheAssertion(t *testing.
 	rule := archunit.ProjectFiles(nil).InFolder("common/renamed/**").Should().HaveNoCycles()
 	strict, allowed, painted := &recorder{}, &recorder{}, &recorder{}
 
+	// Whether a report is painted at all is the environment's to say rather than an option's, so it is pinned:
+	// plain for the first two, painted for the third.
+	t.Setenv("NO_COLOR", "1")
 	archunit.AssertPasses(strict, rule, nil)
 	archunit.AssertPasses(allowed, rule, &archunit.AssertOptions{
 		Check: archunit.CheckOptions{AllowEmptyTests: true},
 	})
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("FORCE_COLOR", "1")
 	archunit.AssertPasses(painted, rule, &archunit.AssertOptions{
 		Message: archunit.MessageOptions{Palette: archunit.DefaultPalette()},
 	})
@@ -3016,10 +3041,10 @@ func TestBothHalvesOfTheAssertOptionsReachTheirOwnHalfOfTheAssertion(t *testing.
 	if len(strict.failures) != 1 {
 		t.Fatalf("%s reported %d failures, want the empty rule reported as the failure it is", rule, len(strict.failures))
 	}
-	want := rule.String() + "\n1 violation:\n" +
-		`  1. no files matched: path without filename matches "common/renamed/**"; ` +
-		"an empty rule would hold forever, so selecting nothing is a violation rather than a pass " +
-		"(AllowEmptyTests opts out)"
+	// No closing note: an empty test is the rule to be fixed, not the code.
+	want := "\nRule:     " + rule.String() + "\n" +
+		`Compiled: "common/renamed/**" = /^(?:common/renamed(?:/.*)?)$/` + "\n" +
+		"\n1 violation:\n" + theEmptyTestOfTheRenamedFolder
 	if strict.failures[0] != want {
 		t.Errorf("the failure reads\n%s\nwant\n%s", strict.failures[0], want)
 	}
@@ -3027,7 +3052,7 @@ func TestBothHalvesOfTheAssertOptionsReachTheirOwnHalfOfTheAssertion(t *testing.
 		t.Errorf("the painted failure reads %q, want the same report with its parts colored", painted.failures)
 	}
 	if strings.Contains(strict.failures[0], "\x1b[") {
-		t.Errorf("the default failure reads %q, want plain text", strict.failures[0])
+		t.Errorf("the failure with NO_COLOR set reads %q, want plain text", strict.failures[0])
 	}
 }
 

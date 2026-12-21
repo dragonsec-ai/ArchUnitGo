@@ -11,6 +11,9 @@ type MessageOptions struct {
 	// Palette is which color each part of a message is painted in. The zero Palette paints nothing, so
 	// the default is plain text: an escape sequence in a CI log is noise, and the caller who wants color
 	// is the one who knows whether a terminal is there. DefaultPalette is the palette to ask for.
+	//
+	// The assert helpers use a palette asked for here only where color is wanted — on a terminal, or when
+	// FORCE_COLOR asks for it — and drop it in a pipe, a CI log, or when NO_COLOR is set.
 	Palette Palette
 	// MaxViolations is how many violations a report lists before it says how many it left out. Zero, and
 	// anything below it, means every violation.

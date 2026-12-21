@@ -10,7 +10,8 @@ package archtest
 //
 // The zero Palette paints nothing, because every field of it is ColorNone: a report is plain text unless
 // a caller asks for DefaultPalette, or fills in the roles it cares about. A nil *MessageOptions therefore
-// means plain text, which is the right default for a CI log.
+// means plain text, which is the right default for a CI log. The assert helpers go one step further and drop
+// a palette that was asked for where color is not wanted — a pipe, a CI log, NO_COLOR; see AssertPasses.
 type Palette struct {
 	// Failure paints the count at the top of a failing report — `3 violations:`.
 	Failure Color
@@ -25,9 +26,10 @@ type Palette struct {
 	// Finding paints what was found instead of the rule holding — the files an import reached, the
 	// absence of one — which is the offense itself under the negated mood.
 	Finding Color
-	// Hint paints a sentence that explains a failure rather than reporting it: the note that an empty
-	// rule is a violation, the note that a list was cut short. A reader who already knows can skip it,
-	// which is why it is the quietest color in the default palette.
+	// Hint paints what explains a failure rather than reporting it: the labels of the header and the
+	// patterns a rule's globs were compiled into, where in a file an import is written and how it reads,
+	// why an empty rule is a violation, that a list was cut short, and the closing note. A reader who
+	// already knows can skip it, which is why it is the quietest color in the default palette.
 	Hint Color
 }
 

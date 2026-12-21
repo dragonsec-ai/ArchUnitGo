@@ -46,6 +46,24 @@ func TestClassnameMatcherIgnoresQualification(t *testing.T) {
 	}
 }
 
+func TestFilterPatternsAreItsOwnThenEveryExclusionsInTheOrderWritten(t *testing.T) {
+	filter := FolderMatcher(mustGlob(t, "internal/**", nil)).
+		Excluding(mustGlob(t, "internal/gen/**", nil)).
+		ExcludingMatchers(FilenameMatcher(mustGlob(t, "*_gen.go", nil)).Excluding(mustGlob(t, "keep_gen.go", nil)))
+
+	var sources []string
+	for _, pattern := range filter.Patterns() {
+		sources = append(sources, pattern.Source())
+	}
+	want := []string{"internal/**", "internal/gen/**", "*_gen.go", "keep_gen.go"}
+	if !slices.Equal(sources, want) {
+		t.Errorf("Patterns() = %q, want %q", sources, want)
+	}
+	if got := (Filter{}).Patterns(); len(got) != 1 || got[0].Regex() != "" {
+		t.Errorf("the zero Filter's Patterns() = %v, want the one zero Pattern", got)
+	}
+}
+
 func TestFilterExcluding(t *testing.T) {
 	filter := FilenameMatcher(mustGlob(t, "*.go", nil)).
 		Excluding(mustGlob(t, "*_test.go", nil), mustGlob(t, "zz_generated.go", nil))

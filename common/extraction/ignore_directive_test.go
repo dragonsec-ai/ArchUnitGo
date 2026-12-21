@@ -258,8 +258,8 @@ func TestExtractImportsReadsTheDirectiveWhereverAFileWroteIt(t *testing.T) {
 		t.Fatalf("imports = %+v, want %+v", imports, want)
 	}
 	for index, imported := range imports {
-		if imported != want[index] {
-			t.Errorf("imports[%d] = %+v, want %+v", index, imported, want[index])
+		if got := withoutPosition(imported); got != want[index] {
+			t.Errorf("imports[%d] = %+v, want %+v", index, got, want[index])
 		}
 	}
 }
@@ -293,8 +293,8 @@ import (
 		t.Fatalf("imports = %+v, want %+v", imports, want)
 	}
 	for index, imported := range imports {
-		if imported != want[index] {
-			t.Errorf("imports[%d] = %+v, want %+v", index, imported, want[index])
+		if got := withoutPosition(imported); got != want[index] {
+			t.Errorf("imports[%d] = %+v, want %+v", index, got, want[index])
 		}
 	}
 }
@@ -323,4 +323,12 @@ import (
 			t.Errorf("import %+v carries a directive the file did not write", imported)
 		}
 	}
+}
+
+// withoutPosition is an import as the directive tests compare it: where it points, its flavor and its
+// directive. Where it was written is extract_imports_test.go's to pin, and the placement matrix above is
+// about adjacency, not about columns.
+func withoutPosition(imported ImportInfo) ImportInfo {
+	imported.Line, imported.Column, imported.Specifier = 0, 0, ""
+	return imported
 }

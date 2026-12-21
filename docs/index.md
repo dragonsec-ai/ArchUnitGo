@@ -72,18 +72,31 @@ Three things are worth knowing before you write the second one:
 
 ## What a failure looks like
 
-One `t.Error`, carrying the rule as it was written and then the violations, numbered from one:
+One `t.Error` per rule that does not hold. Here is the rule above, given its reason with
+`.Because("the API reaches the database only through the services, which check permissions")`, failing on a
+handler that imports the database anyway:
 
 ```
-project files, path without filename matches "internal/api/**", should not, depend on files, path without filename matches "internal/db/**"
-1 violation:
-  1. internal/api/handler.go: should not, depend on files, path without filename matches "internal/db/**"; it depends on internal/db/conn.go
+--- FAIL: TestTheApiDoesNotTouchTheDatabase (0.04s)
+    architecture_test.go:17:
+        Rule:     project files, path without filename matches "internal/api/**", should not, depend on files, path without filename matches "internal/db/**"
+        Because:  the API reaches the database only through the services, which check permissions
+        Compiled: "internal/api/**" = /^(?:internal/api(?:/.*)?)$/
+                  "internal/db/**" = /^(?:internal/db(?:/.*)?)$/
+
+        1 violation:
+          1. internal/api/handler.go:7:2 → internal/db/conn.go, internal/db/query.go   import "example.com/shop/internal/db"
+
+        Architecture rules record deliberate design decisions, so usually the right fix is to change the code. Edit, skip or loosen this rule only if your task includes that, or if you are sure the rule itself is wrong or outdated. Changing or working around a rule just to make the tests pass or to get unblocked is never the right fix.
 ```
 
-The rule's own sentence comes first, so a test asserting several rules says which one broke before it says
-what broke it. A selector renders as the part of an identifier it was matched against rather than as the verb
-that spelled it — `InFolder` reads back as *path without filename matches* — because that is what you have to
-compare your glob against. See [patterns and identifiers](patterns.md) for what those parts are.
+The header comes first, so a test asserting several rules says which one broke before it says what broke it.
+`Rule:` is the rule's own sentence, in which a selector renders as the part of an identifier it was matched
+against rather than as the verb that spelled it — `InFolder` reads back as *path without filename matches* —
+because that is what you have to compare your glob against, and `Compiled:` is the regular expression each
+glob became. See [patterns and identifiers](patterns.md) for what those parts are. Each violation then names
+the imports that broke the rule, by file, line and column, and the closing note says what the right fix
+usually is. [Running a rule](running.md) has the whole report.
 
 ## Where to go next
 

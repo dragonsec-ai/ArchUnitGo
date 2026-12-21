@@ -87,11 +87,9 @@ func TestGraphCacheTellsTwoAnalysesOfOneProjectApart(t *testing.T) {
 	if want := NewGraph(SelfEdge("main.go")); !slices.Equal(production, want) {
 		t.Errorf("graph =\n%s\n\nwant\n%s", production, want)
 	}
-	want := NewGraph(
-		SelfEdge("main.go"),
-		SelfEdge("main_test.go"),
-		NewEdge("main_test.go", "testing", true, ImportKindPlain),
-	)
+	imported := NewEdge("main_test.go", "testing", true, ImportKindPlain)
+	imported.Line, imported.Column, imported.Specifier = 3, 8, `import "testing"`
+	want := NewGraph(SelfEdge("main.go"), SelfEdge("main_test.go"), imported)
 	if !slices.Equal(withTests, want) {
 		t.Errorf("graph =\n%s\n\nwant\n%s", withTests, want)
 	}

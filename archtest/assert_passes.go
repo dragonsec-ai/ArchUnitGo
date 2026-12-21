@@ -2,8 +2,10 @@ package archtest
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/LukasNiessen/ArchUnitGo/common/fluentapi"
+	"github.com/LukasNiessen/ArchUnitGo/common/matching"
 )
 
 // checkFailedPrefix introduces the one failure AssertPasses reports that is not a violation: the check did
@@ -16,6 +18,16 @@ const checkFailedPrefix = "the rule could not be checked: "
 // in the code under it — and it is reported as a failure, not skipped, because an assertion that quietly
 // asserted nothing is the one outcome this library treats as worse than any noisy one.
 const nilRuleMessage = "there is no rule to check: AssertPasses was given a nil rule"
+
+// The labels of the header a failing rule's report starts with, padded to one column so that what follows
+// them lines up, and labelIndent, which lines up under the first what continues it: the second and later
+// compiled patterns, and the second and later lines of a value written over several.
+const (
+	ruleLabel     = "Rule:     "
+	becauseLabel  = "Because:  "
+	compiledLabel = "Compiled: "
+	labelIndent   = "          "
+)
 
 // TestingT is the part of a test framework's handle AssertPasses needs: one method, the one that records a
 // failure and lets the test carry on. TestingRunner is this interface plus what a suite of rules asks for on
@@ -54,26 +66,44 @@ type helper interface {
 //			InFolder("internal/api/**").
 //			ShouldNot().
 //			DependOnFiles().
-//			InFolder("internal/db/**")
+//			InFolder("internal/db/**").
+//			Because("the API reaches the database only through the services, which check permissions")
 //
 //		archunit.AssertPasses(t, rule, nil)
 //	}
 //
 // A rule that holds reports nothing at all: a passing test that printed its own success would bury the one
-// that did not. A rule that does not hold is one t.Error, carrying the rule as the user wrote it and then
-// the whole report — the count, and the violations numbered from one:
+// that did not. A rule that does not hold is one t.Error: a header saying which rule broke, the whole
+// report — the count and the violations numbered from one — and the closing note:
 //
-//	project files, path without filename matches "internal/api/**", should not, depend on files, path without filename matches "internal/db/**"
+//	Rule:     project files, path without filename matches "internal/api/**", should not, depend on files, path without filename matches "internal/db/**"
+//	Because:  the API reaches the database only through the services, which check permissions
+//	Compiled: "internal/api/**" = /^(?:internal/api(?:/.*)?)$/
+//	          "internal/db/**" = /^(?:internal/db(?:/.*)?)$/
+//
 //	1 violation:
-//	  1. internal/api/handler.go: should not, depend on files, path without filename matches "internal/db/**"; it depends on internal/db/conn.go
+//	  1. internal/api/handler.go:6:2 → internal/db/conn.go   import "example.com/app/internal/db"
 //
-// The rule's own sentence is the first line because a test that asserts several rules, or asserts one in a
-// loop, otherwise reports a list of files with nothing saying which sentence they broke. It is left out when
-// the rule cannot describe itself, which no rule the library builds does.
+//	Architecture rules record deliberate design decisions, so usually the right fix is to change the code. ...
+//
+// The header is there because a test that asserts several rules, or asserts one in a loop, otherwise
+// reports a list of files with nothing saying which rule they broke — and because whoever reads the failure,
+// a person or a coding agent that ran the suite mid-task, should have the rule in front of them before the
+// files. `Rule:` is the rule's own sentence, with its patterns as the user wrote them; `Because:` is the
+// reason its author gave with Because, when they gave one; `Compiled:` is each glob the rule was written
+// with beside the regular expression it was compiled into, which is how it actually matched. A rule that
+// cannot describe itself — only ever a Checkable of a caller's own — gets no `Rule:` line, and a report with
+// no header at all starts at the count, as it always has. A message with a header starts on a line of its
+// own, so that the labels line up under the file and line the testing package prints in front of it.
 //
 // A nil *AssertOptions means the defaults, which is what makes this helper the documented fallback: it needs
 // no configuration, no registration and no framework of its own. AssertOptions is how a suite asks for
-// colored output, a violation limit, or a check that allows an empty selection.
+// color, a violation limit, or a check that allows an empty selection.
+//
+// Color is opted into: the report is plain text unless the options choose a palette, DefaultPalette being
+// the one to ask for. A palette that was chosen is used only where color is wanted — when standard output is
+// a terminal, and not in a CI log, an IDE's test pane or `go test ./...`, which pipes it — with NO_COLOR and
+// FORCE_COLOR deciding over the terminal, as in every other ArchUnit port.
 //
 // Three things it does not do. It does not stop the test — Error and not Fatal, so that a suite reports every
 // rule it checked rather than the first that broke. It does not return the violations: a caller who wants the
@@ -88,40 +118,105 @@ func AssertPasses(t TestingT, rule fluentapi.Checkable, options *AssertOptions) 
 	if marked, ok := t.(helper); ok {
 		marked.Helper()
 	}
+	if failure, _ := judge(rule, options, true); failure != "" {
+		t.Error(failure)
+	}
+}
+
+// judge checks the rule and says what an assertion of it fails with: the message, or the empty string when
+// the rule holds — and whether the rule reported a violation the closing note is true of, rather than only
+// empty tests or a failure to check at all, which is what AssertAllPass needs to print that note once under
+// a whole suite. The closing note is in the message when closing asks for it.
+//
+// It reports nothing itself. The helpers call Error in their own frames, the ones marked as helpers, so that
+// the failure is filed against the user's line.
+func judge(rule fluentapi.Checkable, options *AssertOptions, closing bool) (string, bool) {
 	resolved := options.WithDefaults()
+	resolved.Message.Palette = reportPalette(resolved.Message.Palette)
 
 	if rule == nil {
-		t.Error(resolved.Message.Palette.Failure.Paint(nilRuleMessage))
-		return
+		return resolved.Message.Palette.Failure.Paint(nilRuleMessage), false
 	}
 	violations, err := rule.Check(&resolved.Check)
 	if err != nil {
 		// The violations say nothing when the error is non-nil, so they are not reported: the check is what
 		// did not happen, and naming an architecture mistake here would be inventing one.
-		t.Error(resolved.Message.Palette.Failure.Paint(checkFailedPrefix + err.Error()))
-		return
+		return resolved.Message.Palette.Failure.Paint(checkFailedPrefix + err.Error()), false
 	}
 
-	result := NewResultFactory(&resolved.Message).Result(violations)
+	result := NewResultFactory(&resolved.Message).report(violations, closing)
 	if result.Passed {
-		return
+		return "", false
 	}
-	t.Error(headed(rule, result.Message, resolved.Message.Palette))
+	return headed(header(rule, resolved.Message.Palette), result.Message), decisive(violations)
 }
 
-// headed puts the rule the report is about above the report itself, in the words the user wrote it in.
+// headed puts the header above the report, on lines of their own, with a blank line between the two — or
+// hands the report back as it is when there is no header to put there.
+func headed(header []string, report string) string {
+	if len(header) == 0 {
+		return report
+	}
+	return "\n" + strings.Join(header, "\n") + "\n\n" + report
+}
+
+// header is what a rule says about itself above its report: its sentence, the reason it was written for and
+// how its globs were compiled, each on its own labeled line, and only the lines the rule has something for.
+// A value written over several lines — a reason with a line break in it — goes on under its label, its
+// second and later lines indented to the column the first one starts in:
+//
+//	Because:  orders are placed through the service,
+//	          never straight against the database
 //
 // The sentence is painted in the requirement color, because that is the role it plays — the rule that was
-// broken, one line up from the files that broke it. A rule that cannot say what it is, which is only ever a
-// Checkable of a caller's own, gets the report unheaded rather than a heading saying so.
-func headed(rule fluentapi.Checkable, report string, palette Palette) string {
-	described, ok := rule.(fmt.Stringer)
+// broken, above the files that broke it — and the labels and the compiled patterns in the hint color: they
+// are what a reader who already knows the rule skips.
+func header(rule fluentapi.Checkable, palette Palette) []string {
+	var lines []string
+	if described, ok := rule.(fmt.Stringer); ok {
+		if sentence := described.String(); sentence != "" {
+			lines = append(lines, palette.Hint.Paint(ruleLabel)+palette.Requirement.Paint(underLabel(sentence)))
+		}
+	}
+	explained, ok := rule.(fluentapi.Explained)
 	if !ok {
-		return report
+		return lines
 	}
-	sentence := described.String()
-	if sentence == "" {
-		return report
+	explanation := explained.Explanation()
+	if explanation.Because != "" {
+		lines = append(lines, palette.Hint.Paint(becauseLabel)+underLabel(explanation.Because))
 	}
-	return palette.Requirement.Paint(sentence) + "\n" + report
+	for index, pattern := range compiledGlobs(explanation.Patterns) {
+		label := labelIndent
+		if index == 0 {
+			label = compiledLabel
+		}
+		compiled := quoted(pattern.Source()) + " = /" + pattern.Regex() + "/"
+		lines = append(lines, palette.Hint.Paint(label+underLabel(compiled)))
+	}
+	return lines
+}
+
+// underLabel is a labeled value with each line after its first indented to the column the value starts in,
+// so that it reads as one value under its label rather than as lines of the report back at the margin.
+func underLabel(value string) string {
+	return strings.ReplaceAll(value, "\n", "\n"+labelIndent)
+}
+
+// compiledGlobs are the patterns a `Compiled:` line is printed for: every one the rule wrote as a glob, once,
+// in the order the rule names them. A pattern written as a regular expression, or an exact path, is left
+// out, because what it matched is what was written.
+func compiledGlobs(patterns []matching.Pattern) []matching.Pattern {
+	type compiled struct{ source, regex string }
+	seen := make(map[compiled]bool, len(patterns))
+	globs := make([]matching.Pattern, 0, len(patterns))
+	for _, pattern := range patterns {
+		key := compiled{source: pattern.Source(), regex: pattern.Regex()}
+		if !pattern.FromGlob() || seen[key] {
+			continue
+		}
+		seen[key] = true
+		globs = append(globs, pattern)
+	}
+	return globs
 }
