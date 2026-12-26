@@ -168,7 +168,7 @@ Organizations whose public repositories use the ArchUnit family of libraries:
 
 See the [full list in the ArchUnitTS README](https://github.com/LukasNiessen/ArchUnitTS#-used-by).
 
-_Compiled from public GitHub repositories in December 2026. A listing does not imply endorsement. To be added or removed, please open an issue._
+_Not exhaustive: based only on public GitHub repositories, compiled in December 2026. A listing does not imply endorsement. To be added or removed, please open an issue._
 
 ## 🐣 Features
 
