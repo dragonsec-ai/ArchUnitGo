@@ -11,7 +11,7 @@ lang: en
 # Where the site is served from. GitHub Pages puts a project site under the repository's name, so every
 # internal link and every asset is written through Jekyll's `relative_url` and never as an absolute path
 # — a link to /assets/docs.css would resolve above this site and 404.
-url: https://lukasniessen.github.io
+url: https://dragonsec-ai.github.io
 baseurl: /ArchUnitGo
 
 # The two places this site sends a reader who wants more than prose: the code, and the API reference the Go

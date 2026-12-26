@@ -70,7 +70,7 @@ jobs:
               "Enabling Pages on a private repository needs a paid plan, and publishes the site publicly."
           fi
       # What baseurl the site is served under is Pages' answer, not this file's: the site is
-      # https://lukasniessen.github.io/ArchUnitGo/, so every asset and every internal link has to be
+      # https://dragonsec-ai.github.io/ArchUnitGo/, so every asset and every internal link has to be
       # written relative to a prefix docs/_config.yml states and this step confirms. It is part of the
       # publish and skipped with it — asked of a repository without a site, it is the 404 that used to be
       # the whole of this workflow's output.
