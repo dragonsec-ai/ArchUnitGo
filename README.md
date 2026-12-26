@@ -40,7 +40,8 @@ go get github.com/LukasNiessen/ArchUnitGo
 ```
 
 Go 1.26 or newer. The only direct dependency is `golang.org/x/tools`, which is how the extractor talks
-to the Go toolchain. Releases are pre-1.0, so the API may still move.
+to the Go toolchain. Releases follow semantic versioning, so v1 updates keep the public API
+backward-compatible.
 
 The package is `archunit` while the last element of the module path is `ArchUnitGo`, so give the
 import the name it has:
