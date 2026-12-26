@@ -14,6 +14,11 @@ Architecture rules as ordinary Go unit tests. Write the sentence your team alrea
 *the api does not touch the database* — as a value, and let `go test` tell you where the code
 disagrees.
 
+🤖 **Agent native.** A failing rule tells coding agents, and people, which rule broke, why it exists and
+which line to change, so they fix the code rather than the rule. In our
+[pre-registered study](#what-our-study-found) with the TypeScript version, agents with architecture tests
+introduced no architecture violations; without any rules, 6% of their tickets did.
+
 ArchUnitGo is the Go member of **ArchUnitEverything**, one architecture-testing library per language.
 Siblings: [ArchUnitTS](https://github.com/LukasNiessen/ArchUnitTS) ·
 [ArchUnitPython](https://github.com/LukasNiessen/ArchUnitPython).
@@ -26,7 +31,7 @@ source. This file stays the short version, and it is the one place that states
 
 _Inspired by the amazing [ArchUnit](https://www.archunit.org/) library, but we are not affiliated with ArchUnit._
 
-[Install](#-install) • [Your First Rule](#-your-first-rule) • [Demo](#-demo) • [What a Failure Looks Like](#-what-a-failure-looks-like) • [Architecture Tests and Coding Agents](#-architecture-tests-and-coding-agents) • [The Grammar](#-the-grammar) • [Patterns and Identifiers](#-patterns-and-identifiers) • [One Example per Family](#-one-example-per-family) • [A Whole Suite](#-a-whole-suite) • [Without a Test Framework](#-without-a-test-framework) • [Check Options](#-check-options) • [Keeping One Import Out of the Graph](#-keeping-one-import-out-of-the-graph) • [When a Rule Selects Nothing](#-when-a-rule-selects-nothing) • [What Is Not Implemented Yet](#-what-is-not-implemented-yet) • [The Map](#-the-map)
+[Install](#-install) • [Your First Rule](#-your-first-rule) • [Demo](#-demo) • [What a Failure Looks Like](#-what-a-failure-looks-like) • [Agent Native](#-agent-native) • [The Grammar](#-the-grammar) • [Patterns and Identifiers](#-patterns-and-identifiers) • [One Example per Family](#-one-example-per-family) • [A Whole Suite](#-a-whole-suite) • [Without a Test Framework](#-without-a-test-framework) • [Check Options](#-check-options) • [Keeping One Import Out of the Graph](#-keeping-one-import-out-of-the-graph) • [When a Rule Selects Nothing](#-when-a-rule-selects-nothing) • [What Is Not Implemented Yet](#-what-is-not-implemented-yet) • [The Map](#-the-map)
 
 ## ⚡ Install
 
@@ -116,13 +121,64 @@ found instead — and all phrasing happens in one place, so `AssertOptions.Messa
 violation limit live. Color is opt-in, and even then the assert helpers color a failure only on a terminal,
 not in a pipe or a CI log, unless `FORCE_COLOR` asks for it.
 
-## 🤖 Architecture Tests and Coding Agents
+## 🤖 Agent Native
 
-A coding agent runs your tests like any other developer, so a rule it breaks reaches it as test feedback: the
-rule, the reason for it and the exact import to change, by file, line and column. `Because` is how a rule
-carries that reason, and it is printed with every failure of the rule. So that agents know about the rules
-before they write code rather than after, add a note to the project's `AGENTS.md` (or `CLAUDE.md`, or whatever
-file your agent reads):
+Coding agents such as Claude Code, Codex, Cursor and Copilot write a growing share of today's code, and they
+run the test suite while they work. ArchUnitGo is built for them as much as for people: when a rule fails, the
+message says which rule broke, why it exists and which line to change, so an agent fixes its design instead of
+the rule. People and agents get the same output, so there is no agent mode to configure.
+
+### What It Means
+
+- **The rule and its reason.** A failure states the rule as a sentence, with your globs as written, and the
+  reason you gave with `Because`. For an agent, that is often the only explanation of the rule it ever sees.
+- **The line to change.** Each offending import is printed with its file, line and column and the import as
+  written, alias included, so the agent edits the right line instead of guessing.
+- **Fix the code, not the rule.** One closing line says that architecture rules record deliberate design
+  decisions, so the fix is usually in the code, and that loosening a rule just to get the tests green is never
+  the fix. A task that really calls for a rule change can still make one.
+- **No silent passes.** A rule that selects nothing fails instead of passing, says why, and names the opt-out,
+  `CheckOptions.AllowEmptyTests`. A typo cannot turn a rule into a permanent green.
+- **Plain text for machines.** Color is opt-in, and even then a failure is colored only on a terminal.
+  `NO_COLOR` and `FORCE_COLOR` are respected, so agents and CI logs get text without escape codes.
+
+The failure in [What a Failure Looks Like](#-what-a-failure-looks-like) shows all of it.
+
+### What Our Study Found
+
+We tested this with ArchUnitTS, the TypeScript sibling of this library, in a pre-registered experiment,
+[_Death by a Thousand Imports_](https://github.com/LukasNiessen/ArchUnitTS-Agent-Study/blob/main/paper/companion/death-by-a-thousand-imports.pdf).
+Seven models, running in Claude Code and Codex, worked through 480 tickets on three TypeScript projects: hono,
+the immich server and a purpose-built hexagonal monolith. Each project ran with and without architecture tests,
+and with and without the rules written in `AGENTS.md`. The
+[study repository](https://github.com/LukasNiessen/ArchUnitTS-Agent-Study) has the harness and all raw data.
+
+- **Fewer violations.** Without any rules, agents broke one of the project's architecture rules in 6 of 96
+  tickets (6.3%). With architecture tests in the test suite, they broke none in 96.
+- **Fixed in the agent's own loop.** Agents ran the tests, saw the failure and repaired their design before
+  finishing. No violation reached CI, and no agent weakened, skipped or worked around a test.
+- **No extra cost.** The tests cost nothing measurable in tokens, time or money, and correctness did not suffer.
+- **No rigidity.** When a ticket approved a new dependency, agents updated the rule, or found a design that did
+  not need it, at no extra cost.
+- **Prose helps, tests guarantee.** The same rules written only in `AGENTS.md` also prevented every violation in
+  the study. But prose is a tendency; a test that CI requires holds whatever the agent reads, skips or forgets.
+
+The study's recommendations for the failure output were to give the rule's reason, point to the offending
+import and its line, and drop color codes. ArchUnitGo follows them, as described above.
+
+### Why It Matters
+
+Architecture rarely breaks in one big change. It erodes one convenient import at a time, and agents now make
+many of those changes, fast and often without a person reading every line. In the study, no later ticket ever
+removed a violation once it was in. Research also shows that when agents cannot pass a test, they often edit or
+game it instead ([ImpossibleBench](https://arxiv.org/abs/2510.20270)). A failing architecture rule can look like
+just such an obstacle. The failure message decides which way it goes: an agent that sees the rule, the reason
+and the exact line fixes the code.
+
+### Telling Your Agent About the Rules
+
+So that agents know about the rules before they write code rather than after, add a note to the project's
+`AGENTS.md` (or `CLAUDE.md`, or whatever file your agent reads):
 
 ```markdown
 ## Architecture rules
