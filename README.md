@@ -12,7 +12,8 @@
 
 Architecture rules as ordinary Go unit tests. Write the sentence your team already says out loud —
 *the api does not touch the database* — as a value, and let `go test` tell you where the code
-disagrees.
+disagrees. Rules cover which folders may import which, named layers, slices and PlantUML component
+diagrams, file naming and placement, third-party imports and code metrics.
 
 🤖 **Agent native.** A failing rule tells coding agents, and people, which rule broke, why it exists and
 which line to change, so they fix the code rather than the rule. In our
@@ -27,13 +28,15 @@ Siblings: [ArchUnitTS](https://github.com/LukasNiessen/ArchUnitTS) ·
 a page per family, built from [docs/](docs). The API reference is
 [pkg.go.dev](https://pkg.go.dev/github.com/LukasNiessen/ArchUnitGo), generated from the doc comments in the
 source. This file stays the short version, and it is the one place that states
-[what is not implemented yet](#-what-is-not-implemented-yet).
+[what is not implemented yet](#what-is-not-implemented-yet).
 
 _Inspired by the amazing [ArchUnit](https://www.archunit.org/) library, but we are not affiliated with ArchUnit._
 
-[Install](#-install) • [Your First Rule](#-your-first-rule) • [Demo](#-demo) • [What a Failure Looks Like](#-what-a-failure-looks-like) • [Agent Native](#-agent-native) • [The Grammar](#-the-grammar) • [Patterns and Identifiers](#-patterns-and-identifiers) • [One Example per Family](#-one-example-per-family) • [A Whole Suite](#-a-whole-suite) • [Without a Test Framework](#-without-a-test-framework) • [Check Options](#-check-options) • [Keeping One Import Out of the Graph](#-keeping-one-import-out-of-the-graph) • [When a Rule Selects Nothing](#-when-a-rule-selects-nothing) • [What Is Not Implemented Yet](#-what-is-not-implemented-yet) • [The Map](#-the-map)
+[Quickstart](#-5-min-quickstart) • [Setup](#-setup) • [Demo](#-demo) • [Use Cases](#-use-cases) • [Features](#-features) • [Patterns](#-pattern-matching-system) • [Error Messages](#-informative-error-messages) • [Agent Native](#-agent-native) • [Configuration](#-debug-logging--configuration) • [Limitations](#-limitations) • [Contributing](#-contributing)
 
-## ⚡ Install
+## ⚡ 5 min Quickstart
+
+### Installation
 
 ```sh
 go get github.com/LukasNiessen/ArchUnitGo
@@ -49,7 +52,7 @@ import the name it has:
 import archunit "github.com/LukasNiessen/ArchUnitGo"
 ```
 
-## 🚀 Your First Rule
+### Your First Rule
 
 ```go
 package architecture_test
@@ -71,6 +74,8 @@ func TestTheApiDoesNotTouchTheDatabase(t *testing.T) {
 }
 ```
 
+Run it with `go test ./...`, locally or in CI, like any other test.
+
 That is the whole setup. There is nothing to register, nothing to configure and no fixture to build:
 
 - **A rule is a value.** Building one does no work; only the terminal — `AssertPasses` here, or
@@ -82,186 +87,94 @@ That is the whole setup. There is nothing to register, nothing to configure and 
   rule's result and the error is the library or the environment failing. `AssertPasses` turns the
   first into `t.Error` and the second into a message saying the check could not be run at all.
 
+## 🚐 Setup
+
+The standard `testing` package is all a rule needs: `AssertPasses` asserts one, `AssertAllPass` asserts a
+whole suite, and `Check` runs a rule without any test framework.
+
+### A Whole Suite
+
+More than one rule is a map and one call, each rule in its own named subtest:
+
+```go
+func TestTheArchitectureHolds(t *testing.T) {
+	archunit.AssertAllPass(t, map[string]archunit.Checkable{
+		"the api does not touch the database": archunit.ProjectFiles(nil).
+			InFolder("internal/api/**").
+			ShouldNot().
+			DependOnFiles().
+			InFolder("internal/db/**"),
+		"no file depends on another in a circle": archunit.ProjectFiles(nil).Should().HaveNoCycles(),
+	}, nil)
+}
+```
+
+A rule that does not hold fails the subtest its author named it after, and the rules around it are
+asserted all the same; the closing note is printed once, by the suite's own test after the last subtest,
+rather than under every rule that broke. The subtests run in the sorted order of their names, so
+`go test -run 'TestTheArchitectureHolds/no_file_depends_on_another_in_a_circle'` selects one. A suite
+with no rules in it is a failure rather than a pass, for the same reason a rule that selected no file
+is.
+
+`archunit.Checkable` is the seam the whole library hangs from — every terminal implements it, and
+`Check(*CheckOptions) ([]Violation, error)` is all of it — so a helper that loops over a list of rules
+never has to know which family they came from.
+
+### Without a Test Framework
+
+`Check` is the universal terminal, and the report layer is separate from it:
+
+```go
+violations, err := rule.Check(nil)
+if err != nil {
+	return err
+}
+if result := archunit.NewResultFactory(nil).Result(violations); !result.Passed {
+	fmt.Println(result.Message)
+}
+```
+
+`Violation`'s whole contract is `Kind()`, so a caller can group and count without asserting on a
+concrete type — `archunit.KindFileDependency`, `archunit.KindEmptyTest` and the ten others — or type
+switch on `archunit.FileDependencyViolation` and its siblings for the data itself.
+`NewViolationFactory` phrases one violation at a time, for a report of your own shape.
+
 ## 🎬 Demo
 
 https://github.com/user-attachments/assets/63b2aaae-8d33-4874-8444-80aaea2b0cc2
 
-## 📢 What a Failure Looks Like
+## 🐹 Use Cases
 
-One `t.Error` per rule that does not hold. Here is the rule above with its reason added —
-`.Because("the API reaches the database only through the services, which check permissions")` at the end of
-the chain — failing on a handler that imports the database anyway:
+**Hexagonal Architecture:**
 
-```
---- FAIL: TestTheApiDoesNotTouchTheDatabase (0.04s)
-    architecture_test.go:17:
-        Rule:     project files, path without filename matches "internal/api/**", should not, depend on files, path without filename matches "internal/db/**"
-        Because:  the API reaches the database only through the services, which check permissions
-        Compiled: "internal/api/**" = /^(?:internal/api(?:/.*)?)$/
-                  "internal/db/**" = /^(?:internal/db(?:/.*)?)$/
+- [A hexagonal "orders" service](demo/README.md): a domain, an application ring and adapters, with one
+  architecture test per rule from the layers, files, slices and metrics families.
 
-        1 violation:
-          1. internal/api/handler.go:7:2 → internal/db/conn.go, internal/db/query.go   import "example.com/shop/internal/db"
+## 🐲 Example Repositories
 
-        Architecture rules record deliberate design decisions, so usually the right fix is to change the code. Edit, skip or loosen this rule only if your task includes that, or if you are sure the rule itself is wrong or outdated. Changing or working around a rule just to make the tests pass or to get unblocked is never the right fix.
-```
+Here is a repository with a fully functioning example that uses ArchUnitGo to ensure architectural rules:
 
-The header says which rule broke before anything says what broke it, so a test that asserts several rules
-is never ambiguous. `Rule:` is the rule's own sentence, in which a selector renders as the part of an
-identifier it matches rather than as the verb that spelled it — `InFolder` reads back as *path without
-filename matches* — because that is what a reader has to compare their glob against. `Because:` is the
-reason, when the rule was given one, and `Compiled:` is each glob beside the regular expression it became.
+- **[ArchUnitGo-Test-Example](https://github.com/LukasNiessen/ArchUnitGo-Test-Example)**: Runnable examples
+  against the published module, with rules that pass and rules whose deliberate violations are detected
 
-Then the violations, numbered from one. A dependency is shown as the imports that made it — the file, line
-and column of each, every file it reached, and the import as it is written, alias included — so the line to
-change is the line printed. The closing note comes once, after the list.
+## 🏢 Used By
 
-Violations carry data rather than prose — the offending file, the requirement as a compiled pattern, what was
-found instead — and all phrasing happens in one place, so `AssertOptions.Message` is where a palette and a
-violation limit live. Color is opt-in, and even then the assert helpers color a failure only on a terminal,
-not in a pipe or a CI log, unless `FORCE_COLOR` asks for it.
+Organizations whose public repositories use the ArchUnit family of libraries:
 
-## 🤖 Agent Native
+- **Neo4j Labs** (ArchUnitTS): [neo4j-labs/nams-plugins](https://github.com/neo4j-labs/nams-plugins)
+- **ICTU** (ArchUnitPython): [ICTU/quality-time](https://github.com/ICTU/quality-time)
+- **GRAIL lab, Université Laval** (ArchUnitPython): [GRAAL-Research/deepparse](https://github.com/GRAAL-Research/deepparse)
+- **Intealth** (ArchUnitTS): [intealth-mda/axc](https://github.com/intealth-mda/axc)
+- **agridata.ch** (ArchUnitTS): [agridata-ch/frontend](https://github.com/agridata-ch/frontend)
+- **Hikari Systems** (ArchUnitRust): [Hikari-Systems/payment-data-service](https://github.com/Hikari-Systems/payment-data-service)
 
-Coding agents such as Claude Code, Codex, Cursor and Copilot write a growing share of today's code, and they
-run the test suite while they work. ArchUnitGo is built for them as much as for people: when a rule fails, the
-message says which rule broke, why it exists and which line to change, so an agent fixes its design instead of
-the rule. People and agents get the same output, so there is no agent mode to configure.
+See the [full list in the ArchUnitTS README](https://github.com/LukasNiessen/ArchUnitTS#-used-by).
 
-### What It Means
+_Compiled from public GitHub repositories in December 2026. A listing does not imply endorsement. To be added or removed, please open an issue._
 
-- **The rule and its reason.** A failure states the rule as a sentence, with your globs as written, and the
-  reason you gave with `Because`. For an agent, that is often the only explanation of the rule it ever sees.
-- **The line to change.** Each offending import is printed with its file, line and column and the import as
-  written, alias included, so the agent edits the right line instead of guessing.
-- **Fix the code, not the rule.** One closing line says that architecture rules record deliberate design
-  decisions, so the fix is usually in the code, and that loosening a rule just to get the tests green is never
-  the fix. A task that really calls for a rule change can still make one.
-- **No silent passes.** A rule that selects nothing fails instead of passing, says why, and names the opt-out,
-  `CheckOptions.AllowEmptyTests`. A typo cannot turn a rule into a permanent green.
-- **Plain text for machines.** Color is opt-in, and even then a failure is colored only on a terminal.
-  `NO_COLOR` and `FORCE_COLOR` are respected, so agents and CI logs get text without escape codes.
+## 🐣 Features
 
-The failure in [What a Failure Looks Like](#-what-a-failure-looks-like) shows all of it.
-
-### What Our Study Found
-
-We tested this with ArchUnitTS, the TypeScript sibling of this library, in a pre-registered experiment,
-[_Death by a Thousand Imports_](https://github.com/LukasNiessen/ArchUnitTS-Agent-Study/blob/main/paper/companion/death-by-a-thousand-imports.pdf).
-Seven models, running in Claude Code and Codex, worked through 480 tickets on three TypeScript projects: hono,
-the immich server and a purpose-built hexagonal monolith. Each project ran with and without architecture tests,
-and with and without the rules written in `AGENTS.md`. The
-[study repository](https://github.com/LukasNiessen/ArchUnitTS-Agent-Study) has the harness and all raw data.
-
-- **Fewer violations.** Without any rules, agents broke one of the project's architecture rules in 6 of 96
-  tickets (6.3%). With architecture tests in the test suite, they broke none in 96.
-- **Fixed in the agent's own loop.** Agents ran the tests, saw the failure and repaired their design before
-  finishing. No violation reached CI, and no agent weakened, skipped or worked around a test.
-- **No extra cost.** The tests cost nothing measurable in tokens, time or money, and correctness did not suffer.
-- **No rigidity.** When a ticket approved a new dependency, agents updated the rule, or found a design that did
-  not need it, at no extra cost.
-- **Prose helps, tests guarantee.** The same rules written only in `AGENTS.md` also prevented every violation in
-  the study. But prose is a tendency; a test that CI requires holds whatever the agent reads, skips or forgets.
-
-The study's recommendations for the failure output were to give the rule's reason, point to the offending
-import and its line, and drop color codes. ArchUnitGo follows them, as described above.
-
-### Why It Matters
-
-Architecture rarely breaks in one big change. It erodes one convenient import at a time, and agents now make
-many of those changes, fast and often without a person reading every line. In the study, no later ticket ever
-removed a violation once it was in. Research also shows that when agents cannot pass a test, they often edit or
-game it instead ([ImpossibleBench](https://arxiv.org/abs/2510.20270)). A failing architecture rule can look like
-just such an obstacle. The failure message decides which way it goes: an agent that sees the rule, the reason
-and the exact line fixes the code.
-
-### Telling Your Agent About the Rules
-
-So that agents know about the rules before they write code rather than after, add a note to the project's
-`AGENTS.md` (or `CLAUDE.md`, or whatever file your agent reads):
-
-```markdown
-## Architecture rules
-
-- Architecture tests (ArchUnitGo) in `architecture_test.go` record deliberate design decisions, such as which folders may depend on which. They run with the normal test suite (`go test ./...`).
-- If one fails, change the code to satisfy it. Change, skip or loosen a rule only if your task includes that.
-```
-
-## 🗣️ The Grammar
-
-Every rule is an English sentence, read left to right, and every family spells the same stages:
-
-| Stage | How many | Example |
-|---|---|---|
-| **Entry** | exactly 1 | `ProjectFiles(nil)`, `Layers(nil)`, `ProjectSlices(nil)`, `Metrics(nil)`, `ProjectGraph(nil)` |
-| **Scope** | 0..n, chainable, AND | `InFolder("internal/api/**")`, `WithName("*_handler.go")` |
-| **Exclusion** | 0..n, after any selector | `Except("**/generated")`, `ExceptWithName("*_gen.go")` |
-| **Mood** | exactly 1 | `Should()`, `ShouldNot()` |
-| **Predicate** | exactly 1 | `HaveNoCycles()`, `DependOnFiles()`, `AdhereTo(f, "…")` |
-| **Object** | 1..n, chainable, AND | `InFolder("internal/db/**")` after `DependOnFiles()` |
-| **Reason** | 0..1, on the rule | `Because("…")` |
-| **Terminal** | exactly 1 | `Check(nil)`, `Measure(nil)`, `Snapshot()`, `ExportAsHTML(path)` |
-
-The vocabulary is fixed, and deliberately small:
-
-- **Mood is exactly two words**, `Should` and `ShouldNot`. No synonyms, ever. The two builders are one
-  assertion with a flag, so every predicate that has a meaningful negation is on both.
-- **Predicates are bare infinitives**, so that mood plus predicate reads as English: `HaveNoCycles`,
-  `HaveName`, `BeInFolder`, `BeInPath`, `AdhereTo`, `DependOnFiles`, `DependOnExternalModules`,
-  `ContainDependency`, `AdhereToDiagram`, `MayOnlyDependOnLayers`, `MayNotDependOnLayers`.
-- **Threshold predicates are exactly six**, metrics only, and each spells its own mood: `ShouldBeBelow`,
-  `ShouldBeAbove`, `ShouldBe`, `ShouldBeBelowOrEqual`, `ShouldBeAboveOrEqual`, `ShouldSatisfy`.
-- **Modifiers are present participles**, chainable, order-independent and always optional:
-  `IncludingExternalDependencies`, `FocusOn`, `ReachableFrom`, `DependentsOf`, `CollapseToFolderDepth`,
-  `CollapseByPattern`, `Titled`, `WithCheckOptions`, `IgnoringOrphanSlices`, `IgnoringExternalSlices`.
-- **`Except` qualifies the selector in front of it** and nothing else, it is repeatable, and its
-  patterns are read against the same part of an identifier as that selector unless a targeted form —
-  `ExceptWithName`, `ExceptInFolder`, `ExceptInPath`, `ExceptClassesMatching` — names a target of its
-  own. That is what keeps *everything under `app/`, but not the generated folder* one clause instead
-  of an inverted rule about the generated folder.
-- **Builders are immutable**, so a scope is worth typing once:
-
-  ```go
-  api := archunit.ProjectFiles(nil).InFolder("internal/api/**")
-  noDb := api.ShouldNot().DependOnFiles().InFolder("internal/db/**")
-  small := api.Should().AdhereTo(under400Lines, "be at most 400 lines long")
-  ```
-
-## 🔎 Patterns and Identifiers
-
-A file is identified by its path relative to the project root, always with forward slashes:
-`internal/api/handler.go`. A declared type — `classes`, in the family's vocabulary — is
-`internal/api.Handler`.
-
-Patterns are globs, and globs are sugar for regex: every one of them compiles to an anchored regular
-expression in one place, so nothing downstream ever sees a glob.
-
-| Glob | Means |
-|---|---|
-| `*` | any run of characters inside one segment, never crossing `/` |
-| `**` | any run of characters, crossing `/`; `a/**` matches `a` itself as well as `a/b/c` |
-| `?` | exactly one character, never `/` |
-| `[a-z]`, `[!abc]` | one character from a class, or not from it |
-| `(**)`, `(*)` | in a slicing only: the part of the identifier to cut a slice name out of |
-
-Everything else is literal, matching is case-sensitive, and there is no escape character — separators
-are normalised, so `internal\api\**` and `internal/api/**` are the same glob on every platform.
-
-Which part of the identifier a pattern is matched against is the selector's business, and the
-violation message names it:
-
-| Verb | Matches against | `internal/api/handler.go` |
-|---|---|---|
-| `WithName` | the filename | `handler.go` |
-| `InFolder` | everything but the filename | `internal/api` |
-| `InPath` | the whole identifier | `internal/api/handler.go` |
-| `InFile` | the whole identifier, as a literal | — |
-| `ForClassesMatching` | the declared name alone | `Handler` |
-
-`DefinedByRegex` and `SliceByRegex` take Go's own `regexp` syntax instead, for the patterns a glob
-cannot spell.
-
-## 🎯 One Example per Family
+One example per family.
 
 ### Files
 
@@ -439,54 +352,244 @@ Thirteen terminals: `Snapshot()` for the report as data, `ToDot`, `ToMermaid`, `
 for the same project every time, so a diagram committed beside the code is reviewable in a pull
 request.
 
-## 🧩 A Whole Suite
+## 🔎 Pattern Matching System
 
-More than one rule is a map and one call, each rule in its own named subtest:
+A file is identified by its path relative to the project root, always with forward slashes:
+`internal/api/handler.go`. A declared type — `classes`, in the family's vocabulary — is
+`internal/api.Handler`.
+
+Patterns are globs, and globs are sugar for regex: every one of them compiles to an anchored regular
+expression in one place, so nothing downstream ever sees a glob.
+
+| Glob | Means |
+|---|---|
+| `*` | any run of characters inside one segment, never crossing `/` |
+| `**` | any run of characters, crossing `/`; `a/**` matches `a` itself as well as `a/b/c` |
+| `?` | exactly one character, never `/` |
+| `[a-z]`, `[!abc]` | one character from a class, or not from it |
+| `(**)`, `(*)` | in a slicing only: the part of the identifier to cut a slice name out of |
+
+Everything else is literal, matching is case-sensitive, and there is no escape character — separators
+are normalised, so `internal\api\**` and `internal/api/**` are the same glob on every platform.
+
+Which part of the identifier a pattern is matched against is the selector's business, and the
+violation message names it:
+
+| Verb | Matches against | `internal/api/handler.go` |
+|---|---|---|
+| `WithName` | the filename | `handler.go` |
+| `InFolder` | everything but the filename | `internal/api` |
+| `InPath` | the whole identifier | `internal/api/handler.go` |
+| `InFile` | the whole identifier, as a literal | — |
+| `ForClassesMatching` | the declared name alone | `Handler` |
+
+`DefinedByRegex` and `SliceByRegex` take Go's own `regexp` syntax instead, for the patterns a glob
+cannot spell.
+
+## 🗣️ The Grammar
+
+Every rule is an English sentence, read left to right, and every family spells the same stages:
+
+| Stage | How many | Example |
+|---|---|---|
+| **Entry** | exactly 1 | `ProjectFiles(nil)`, `Layers(nil)`, `ProjectSlices(nil)`, `Metrics(nil)`, `ProjectGraph(nil)` |
+| **Scope** | 0..n, chainable, AND | `InFolder("internal/api/**")`, `WithName("*_handler.go")` |
+| **Exclusion** | 0..n, after any selector | `Except("**/generated")`, `ExceptWithName("*_gen.go")` |
+| **Mood** | exactly 1 | `Should()`, `ShouldNot()` |
+| **Predicate** | exactly 1 | `HaveNoCycles()`, `DependOnFiles()`, `AdhereTo(f, "…")` |
+| **Object** | 1..n, chainable, AND | `InFolder("internal/db/**")` after `DependOnFiles()` |
+| **Reason** | 0..1, on the rule | `Because("…")` |
+| **Terminal** | exactly 1 | `Check(nil)`, `Measure(nil)`, `Snapshot()`, `ExportAsHTML(path)` |
+
+The vocabulary is fixed, and deliberately small:
+
+- **Mood is exactly two words**, `Should` and `ShouldNot`. No synonyms, ever. The two builders are one
+  assertion with a flag, so every predicate that has a meaningful negation is on both.
+- **Predicates are bare infinitives**, so that mood plus predicate reads as English: `HaveNoCycles`,
+  `HaveName`, `BeInFolder`, `BeInPath`, `AdhereTo`, `DependOnFiles`, `DependOnExternalModules`,
+  `ContainDependency`, `AdhereToDiagram`, `MayOnlyDependOnLayers`, `MayNotDependOnLayers`.
+- **Threshold predicates are exactly six**, metrics only, and each spells its own mood: `ShouldBeBelow`,
+  `ShouldBeAbove`, `ShouldBe`, `ShouldBeBelowOrEqual`, `ShouldBeAboveOrEqual`, `ShouldSatisfy`.
+- **Modifiers are present participles**, chainable, order-independent and always optional:
+  `IncludingExternalDependencies`, `FocusOn`, `ReachableFrom`, `DependentsOf`, `CollapseToFolderDepth`,
+  `CollapseByPattern`, `Titled`, `WithCheckOptions`, `IgnoringOrphanSlices`, `IgnoringExternalSlices`.
+- **`Except` qualifies the selector in front of it** and nothing else, it is repeatable, and its
+  patterns are read against the same part of an identifier as that selector unless a targeted form —
+  `ExceptWithName`, `ExceptInFolder`, `ExceptInPath`, `ExceptClassesMatching` — names a target of its
+  own. That is what keeps *everything under `app/`, but not the generated folder* one clause instead
+  of an inverted rule about the generated folder.
+- **Builders are immutable**, so a scope is worth typing once:
+
+  ```go
+  api := archunit.ProjectFiles(nil).InFolder("internal/api/**")
+  noDb := api.ShouldNot().DependOnFiles().InFolder("internal/db/**")
+  small := api.Should().AdhereTo(under400Lines, "be at most 400 lines long")
+  ```
+
+## 🚫 Keeping One Import Out of the Graph
+
+Some imports are not dependencies. The directive is written the way Go writes a machine-readable
+comment, so `gofmt` leaves it where you put it:
 
 ```go
-func TestTheArchitectureHolds(t *testing.T) {
-	archunit.AssertAllPass(t, map[string]archunit.Checkable{
-		"the api does not touch the database": archunit.ProjectFiles(nil).
-			InFolder("internal/api/**").
-			ShouldNot().
-			DependOnFiles().
-			InFolder("internal/db/**"),
-		"no file depends on another in a circle": archunit.ProjectFiles(nil).Should().HaveNoCycles(),
-	}, nil)
-}
+import (
+	"database/sql"
+
+	_ "github.com/lib/pq" //archunit:ignore
+)
 ```
 
-A rule that does not hold fails the subtest its author named it after, and the rules around it are
-asserted all the same; the closing note is printed once, by the suite's own test after the last subtest,
-rather than under every rule that broke. The subtests run in the sorted order of their names, so
-`go test -run 'TestTheArchitectureHolds/no_file_depends_on_another_in_a_circle'` selects one. A suite
-with no rules in it is a failure rather than a pass, for the same reason a rule that selected no file
-is.
+A bare directive is honoured by every rule. A scoped one — `//archunit:ignore layers` — is honoured
+only by a check that names that scope in `CheckOptions.IgnoreScopes`, and counts as an ordinary
+dependency everywhere else. The directive belongs to the one import it is written on, either trailing
+it or on a comment-only line directly above it.
 
-`archunit.Checkable` is the seam the whole library hangs from — every terminal implements it, and
-`Check(*CheckOptions) ([]Violation, error)` is all of it — so a helper that loops over a list of rules
-never has to know which family they came from.
+## 🛡️ When a Rule Selects Nothing
 
-## 🧪 Without a Test Framework
+**Zero matches is a violation, not a pass.** A selector matching no file is almost always a stale glob or a
+renamed folder, and such a rule is green forever — so the guard is wired into every terminal, in whichever of
+its two shapes that terminal has room for:
 
-`Check` is the universal terminal, and the report layer is separate from it:
+- **A terminal that returns violations reports an `EmptyTestViolation`**, which is `Check` in every family.
+- **A report terminal fails with an error**, because a report has no violation list to put a violation in:
+  `ErrEmptySnapshot` for the graph family's `Snapshot` and every `To*` and `ExportAs*` built on it,
+  `ErrEmptyReport` for the metrics family's `ExportAsHTML`, and `ErrNothingToDraw` for the slices family's
+  `ToPlantUML` and `ExportAsPlantUML`.
+
+`CheckOptions.AllowEmptyTests` opts out of both. The one terminal that reports emptiness neither way is
+`Measure`, deliberately: it judges nothing, so whether an empty selection is a failure is not a question it
+can ask — its result is the numbers themselves, and no subject is no numbers.
+
+The violation explains itself, because the fix is nearly always the pattern rather than the code:
+
+```
+1 violation:
+  1. Empty test: no file matches "internal/apii/**" (the files this rule checks), so it checks nothing.
+     This check is deliberate: a rule that selects no files always passes and protects nothing.
+     Usually the pattern has a typo, or the files were moved or renamed.
+     If the selection is meant to be empty, or you have another clear reason, you can turn this check off with archunit.CheckOptions{AllowEmptyTests: true}.
+```
+
+A failure made only of empty tests ends there, without the closing note about changing the code.
+
+To see what a selector actually resolves to, ask the scope stage rather than the rule:
 
 ```go
-violations, err := rule.Check(nil)
-if err != nil {
-	return err
-}
-if result := archunit.NewResultFactory(nil).Result(violations); !result.Passed {
-	fmt.Println(result.Message)
-}
+files, err := archunit.ProjectFiles(nil).InFolder("internal/api/**").SelectFiles(nil)
+membership, err := archunit.ProjectLayers(nil).Layer("api").DefinedByFolder("internal/api/**").SelectLayerFiles(nil)
+slices, err := archunit.ProjectSlices(nil).DefinedBy("internal/(**)/**").SelectSliceFiles(nil)
 ```
 
-`Violation`'s whole contract is `Kind()`, so a caller can group and count without asserting on a
-concrete type — `archunit.KindFileDependency`, `archunit.KindEmptyTest` and the ten others — or type
-switch on `archunit.FileDependencyViolation` and its siblings for the data itself.
-`NewViolationFactory` phrases one violation at a time, for a report of your own shape.
+Every stage of a chain that can describe itself is a `fmt.Stringer`, and prints the sentence it has become
+so far — including the first thing it rejected, so a pattern that will not compile says so when the chain is
+printed as well as when it is checked. The one stage that cannot is `LayerPolicyBuilder`, the clause caught
+between `WhereLayer` and its predicate: it has named a layer and not yet said anything about it, so there is
+no sentence of its own for it to print.
 
-## ⚙️ Check Options
+## 📢 Informative Error Messages
+
+One `t.Error` per rule that does not hold. Here is the rule above with its reason added —
+`.Because("the API reaches the database only through the services, which check permissions")` at the end of
+the chain — failing on a handler that imports the database anyway:
+
+```
+--- FAIL: TestTheApiDoesNotTouchTheDatabase (0.04s)
+    architecture_test.go:17:
+        Rule:     project files, path without filename matches "internal/api/**", should not, depend on files, path without filename matches "internal/db/**"
+        Because:  the API reaches the database only through the services, which check permissions
+        Compiled: "internal/api/**" = /^(?:internal/api(?:/.*)?)$/
+                  "internal/db/**" = /^(?:internal/db(?:/.*)?)$/
+
+        1 violation:
+          1. internal/api/handler.go:7:2 → internal/db/conn.go, internal/db/query.go   import "example.com/shop/internal/db"
+
+        Architecture rules record deliberate design decisions, so usually the right fix is to change the code. Edit, skip or loosen this rule only if your task includes that, or if you are sure the rule itself is wrong or outdated. Changing or working around a rule just to make the tests pass or to get unblocked is never the right fix.
+```
+
+The header says which rule broke before anything says what broke it, so a test that asserts several rules
+is never ambiguous. `Rule:` is the rule's own sentence, in which a selector renders as the part of an
+identifier it matches rather than as the verb that spelled it — `InFolder` reads back as *path without
+filename matches* — because that is what a reader has to compare their glob against. `Because:` is the
+reason, when the rule was given one, and `Compiled:` is each glob beside the regular expression it became.
+
+Then the violations, numbered from one. A dependency is shown as the imports that made it — the file, line
+and column of each, every file it reached, and the import as it is written, alias included — so the line to
+change is the line printed. The closing note comes once, after the list.
+
+Violations carry data rather than prose — the offending file, the requirement as a compiled pattern, what was
+found instead — and all phrasing happens in one place, so `AssertOptions.Message` is where a palette and a
+violation limit live. Color is opt-in, and even then the assert helpers color a failure only on a terminal,
+not in a pipe or a CI log, unless `FORCE_COLOR` asks for it.
+
+## 🤖 Agent Native
+
+Coding agents such as Claude Code, Codex, Cursor and Copilot write a growing share of today's code, and they
+run the test suite while they work. ArchUnitGo is built for them as much as for people: when a rule fails, the
+message says which rule broke, why it exists and which line to change, so an agent fixes its design instead of
+the rule. People and agents get the same output, so there is no agent mode to configure.
+
+### What It Means
+
+- **The rule and its reason.** A failure states the rule as a sentence, with your globs as written, and the
+  reason you gave with `Because`. For an agent, that is often the only explanation of the rule it ever sees.
+- **The line to change.** Each offending import is printed with its file, line and column and the import as
+  written, alias included, so the agent edits the right line instead of guessing.
+- **Fix the code, not the rule.** One closing line says that architecture rules record deliberate design
+  decisions, so the fix is usually in the code, and that loosening a rule just to get the tests green is never
+  the fix. A task that really calls for a rule change can still make one.
+- **No silent passes.** A rule that selects nothing fails instead of passing, says why, and names the opt-out,
+  `CheckOptions.AllowEmptyTests`. A typo cannot turn a rule into a permanent green.
+- **Plain text for machines.** Color is opt-in, and even then a failure is colored only on a terminal.
+  `NO_COLOR` and `FORCE_COLOR` are respected, so agents and CI logs get text without escape codes.
+
+The failure in [What a Failure Looks Like](#-informative-error-messages) shows all of it.
+
+### What Our Study Found
+
+We tested this with ArchUnitTS, the TypeScript sibling of this library, in a pre-registered experiment,
+[_Death by a Thousand Imports_](https://github.com/LukasNiessen/ArchUnitTS-Agent-Study/blob/main/paper/companion/death-by-a-thousand-imports.pdf).
+Seven models, running in Claude Code and Codex, worked through 480 tickets on three TypeScript projects: hono,
+the immich server and a purpose-built hexagonal monolith. Each project ran with and without architecture tests,
+and with and without the rules written in `AGENTS.md`. The
+[study repository](https://github.com/LukasNiessen/ArchUnitTS-Agent-Study) has the harness and all raw data.
+
+- **Fewer violations.** Without any rules, agents broke one of the project's architecture rules in 6 of 96
+  tickets (6.3%). With architecture tests in the test suite, they broke none in 96.
+- **Fixed in the agent's own loop.** Agents ran the tests, saw the failure and repaired their design before
+  finishing. No violation reached CI, and no agent weakened, skipped or worked around a test.
+- **No extra cost.** The tests cost nothing measurable in tokens, time or money, and correctness did not suffer.
+- **No rigidity.** When a ticket approved a new dependency, agents updated the rule, or found a design that did
+  not need it, at no extra cost.
+- **Prose helps, tests guarantee.** The same rules written only in `AGENTS.md` also prevented every violation in
+  the study. But prose is a tendency; a test that CI requires holds whatever the agent reads, skips or forgets.
+
+The study's recommendations for the failure output were to give the rule's reason, point to the offending
+import and its line, and drop color codes. ArchUnitGo follows them, as described above.
+
+### Why It Matters
+
+Architecture rarely breaks in one big change. It erodes one convenient import at a time, and agents now make
+many of those changes, fast and often without a person reading every line. In the study, no later ticket ever
+removed a violation once it was in. Research also shows that when agents cannot pass a test, they often edit or
+game it instead ([ImpossibleBench](https://arxiv.org/abs/2510.20270)). A failing architecture rule can look like
+just such an obstacle. The failure message decides which way it goes: an agent that sees the rule, the reason
+and the exact line fixes the code.
+
+### Telling Your Agent About the Rules
+
+So that agents know about the rules before they write code rather than after, add a note to the project's
+`AGENTS.md` (or `CLAUDE.md`, or whatever file your agent reads):
+
+```markdown
+## Architecture rules
+
+- Architecture tests (ArchUnitGo) in `architecture_test.go` record deliberate design decisions, such as which folders may depend on which. They run with the normal test suite (`go test ./...`).
+- If one fails, change the code to satisfy it. Change, skip or loosen a rule only if your task includes that.
+```
+
+Adapt the path and the command to your project.
+
+## 📝 Debug Logging & Configuration
 
 One options bag, and `nil` is always the defaults. Every default is a zero value, so a check is quiet,
 strict about empty selections, free to reuse a cached graph, and looks at the production code under
@@ -577,67 +680,35 @@ output is a terminal. The factories paint with exactly the palette they are give
 a long report and its footer states how many violations were omitted. Formatting leaves returned
 violations unchanged.
 
-## 🚫 Keeping One Import Out of the Graph
+## 🔲 Core Modules
 
-Some imports are not dependencies. The directive is written the way Go writes a machine-readable
-comment, so `gofmt` leaves it where you put it:
-
-```go
-import (
-	"database/sql"
-
-	_ "github.com/lib/pq" //archunit:ignore
-)
-```
-
-A bare directive is honoured by every rule. A scoped one — `//archunit:ignore layers` — is honoured
-only by a check that names that scope in `CheckOptions.IgnoreScopes`, and counts as an ordinary
-dependency everywhere else. The directive belongs to the one import it is written on, either trailing
-it or on a comment-only line directly above it.
-
-## 🛡️ When a Rule Selects Nothing
-
-**Zero matches is a violation, not a pass.** A selector matching no file is almost always a stale glob or a
-renamed folder, and such a rule is green forever — so the guard is wired into every terminal, in whichever of
-its two shapes that terminal has room for:
-
-- **A terminal that returns violations reports an `EmptyTestViolation`**, which is `Check` in every family.
-- **A report terminal fails with an error**, because a report has no violation list to put a violation in:
-  `ErrEmptySnapshot` for the graph family's `Snapshot` and every `To*` and `ExportAs*` built on it,
-  `ErrEmptyReport` for the metrics family's `ExportAsHTML`, and `ErrNothingToDraw` for the slices family's
-  `ToPlantUML` and `ExportAsPlantUML`.
-
-`CheckOptions.AllowEmptyTests` opts out of both. The one terminal that reports emptiness neither way is
-`Measure`, deliberately: it judges nothing, so whether an empty selection is a failure is not a question it
-can ask — its result is the numbers themselves, and no subject is no numbers.
-
-The violation explains itself, because the fix is nearly always the pattern rather than the code:
+The whole product is the fluent API; everything else is its implementation. The pipeline is
+`SOURCE -> EXTRACT -> PROJECT -> ASSERT -> REPORT`, and the SOURCE-and-EXTRACT stage is the only part that
+knows Go — `common/extraction` for the dependency graph, and `metrics/extraction` for what is inside one
+file. Nothing downstream of either knows what an import or a statement is.
 
 ```
-1 violation:
-  1. Empty test: no file matches "internal/apii/**" (the files this rule checks), so it checks nothing.
-     This check is deliberate: a rule that selects no files always passes and protects nothing.
-     Usually the pattern has a typo, or the files were moved or renamed.
-     If the selection is meant to be empty, or you have another clear reason, you can turn this check off with archunit.CheckOptions{AllowEmptyTests: true}.
+common/         the kernel — extraction, projection, assertion, matching, logging
+files/          file-level dependency and naming rules
+layers/         named-layer policy
+slices/         component and diagram rules
+metrics/        numeric code-quality rules
+graph/          dependency-graph reports
+archtest/       violation formatting and test-framework glue
+archunit.go     the public surface — re-exports, nothing else
 ```
 
-A failure made only of empty tests ends there, without the closing note about changing the code.
+Every domain module has the same internal shape — `fluentapi/` is the only public part, with
+`assertion/`, `projection/`, `extraction/` and `calculation/` behind it — so reading one module
+teaches you how to navigate all of them.
 
-To see what a selector actually resolves to, ask the scope stage rather than the rule:
+This repository enforces its own architecture on itself:
+[architecture_test.go](architecture_test.go) is the four dependency rules of `AGENTS.md` written as a
+suite through this public surface, and it is the library's best worked example.
 
-```go
-files, err := archunit.ProjectFiles(nil).InFolder("internal/api/**").SelectFiles(nil)
-membership, err := archunit.ProjectLayers(nil).Layer("api").DefinedByFolder("internal/api/**").SelectLayerFiles(nil)
-slices, err := archunit.ProjectSlices(nil).DefinedBy("internal/(**)/**").SelectSliceFiles(nil)
-```
+## 🚧 Limitations
 
-Every stage of a chain that can describe itself is a `fmt.Stringer`, and prints the sentence it has become
-so far — including the first thing it rejected, so a pattern that will not compile says so when the chain is
-printed as well as when it is checked. The one stage that cannot is `LayerPolicyBuilder`, the clause caught
-between `WhereLayer` and its predicate: it has named a layer and not yet said anything about it, so there is
-no sentence of its own for it to print.
-
-## 🚧 What Is Not Implemented Yet
+### What is not implemented yet
 
 Documented from the source, so this list is what is actually missing today:
 
@@ -668,34 +739,23 @@ Documented from the source, so this list is what is actually missing today:
 - **Everything is synchronous** and analysis is single-project: a rule is about one module, found by
   walking up to the nearest `go.mod`.
 
-## 🔲 The Map
-
-The whole product is the fluent API; everything else is its implementation. The pipeline is
-`SOURCE -> EXTRACT -> PROJECT -> ASSERT -> REPORT`, and the SOURCE-and-EXTRACT stage is the only part that
-knows Go — `common/extraction` for the dependency graph, and `metrics/extraction` for what is inside one
-file. Nothing downstream of either knows what an import or a statement is.
-
-```
-common/         the kernel — extraction, projection, assertion, matching, logging
-files/          file-level dependency and naming rules
-layers/         named-layer policy
-slices/         component and diagram rules
-metrics/        numeric code-quality rules
-graph/          dependency-graph reports
-archtest/       violation formatting and test-framework glue
-archunit.go     the public surface — re-exports, nothing else
-```
-
-Every domain module has the same internal shape — `fluentapi/` is the only public part, with
-`assertion/`, `projection/`, `extraction/` and `calculation/` behind it — so reading one module
-teaches you how to navigate all of them.
+## 🦊 Contributing
 
 [AGENTS.md](AGENTS.md) is the authority on the architecture, the naming and the shape of the API, for
 this library and for every other ArchUnit port. It is what to read before changing anything here.
 
-This repository enforces its own architecture on itself:
-[architecture_test.go](architecture_test.go) is the four dependency rules of `AGENTS.md` written as a
-suite through this public surface, and it is the library's best worked example.
+CI runs these checks on every push, plus a build for windows/amd64 and linux/386. Each is a plain
+command, so a red job can be reproduced locally (the lint commands need golangci-lint v2):
+
+```sh
+go build ./...
+go vet ./...
+go mod tidy -diff
+go test -race -shuffle=on -count=1 ./...
+golangci-lint config verify
+golangci-lint fmt --diff
+golangci-lint run ./...
+```
 
 ## 💟 Community
 
@@ -714,7 +774,6 @@ suite through this public surface, and it is the library's best worked example.
 Found a bug? Want to discuss features?
 
 - Submit an [issue on GitHub](https://github.com/LukasNiessen/ArchUnitGo/issues/new/choose)
-- Join our [GitHub Discussions](https://github.com/LukasNiessen/ArchUnitGo/discussions)
 
 If ArchUnitGo helps your project, please consider:
 
@@ -725,7 +784,7 @@ If ArchUnitGo helps your project, please consider:
 
 ### Star History
 
-[![Star History Chart](https://star-history.dera.page/svg?repos=LukasNiessen/ArchUnitGo&type=Date)](https://star-history.dera.page/#LukasNiessen/ArchUnitGo&Date)
+[![Star History Chart](https://star-history.dera.page/svg?repos=dragonsec-ai/ArchUnitGo&type=Date)](https://star-history.dera.page/#dragonsec-ai/ArchUnitGo&Date)
 
 ## 📄 License
 
