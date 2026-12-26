@@ -542,7 +542,7 @@ the rule. People and agents get the same output, so there is no agent mode to co
 - **Plain text for machines.** Color is opt-in, and even then a failure is colored only on a terminal.
   `NO_COLOR` and `FORCE_COLOR` are respected, so agents and CI logs get text without escape codes.
 
-The failure in [What a Failure Looks Like](#-informative-error-messages) shows all of it.
+The failure under [Informative Error Messages](#-informative-error-messages) shows all of it.
 
 ### What Our Study Found
 
